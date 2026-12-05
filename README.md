@@ -108,3 +108,33 @@ This firmware uses the OpenPGP AID and Pico's standard CCID, PIN, and response c
 | `2A 9E 1E` or `2A 9E 1F` | SHA-512 digest | EdDSA signature followed by ML-DSA signature |
 
 The host uses short APDUs and GET RESPONSE to collect the large replies.
+
+## PQCARD SSH key slots (firmware M1)
+
+The same firmware also exposes the experimental SSH-composite key store described in `SPEC-PQCARD.md`. It is independent of OpenPGP suites 30/31 and does not implement an SSH agent yet.
+
+- Eight slots use FIDs `0x1020`–`0x1027`.
+- Levels 44, 65, and 87 are compiled in; classical Ed25519, Ed448, ECDSA P-256, P-384, and P-521 are accepted.
+- The card builds `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)` from the label stored with the key.
+- ML-DSA signs `m'` with `ctx = label`. EdDSA signs `m'` directly. ECDSA hashes `m'` with SHA-256/384/512 for P-256/384/521 and returns fixed-width `r || s`.
+- Generate/import/delete require PW3. Sign requires PW1. Per-key button approval defaults on.
+
+| INS / P1 / P2 | Input | Response |
+| --- | --- | --- |
+| `70 00 00` | – | version, slot count, PW1/PW3 retries, supported levels |
+| `71 00 00` | – | repeated slot metadata, without public keys |
+| `72 01 slot` | descriptor | public components |
+| `72 02 slot` | descriptor and private/public components | public components |
+| `72 03 slot` | – | OK |
+| `72 04 slot` | – | public components |
+| `73 9E slot` | 64-byte SHA-512 digest | ML-DSA signature followed by classical signature |
+
+The host-side encoders and tests for `m'`, SSH public keys, mpint handling, and signature blobs do not need a card:
+
+```sh
+python3 host/test_pqc_encoding.py
+```
+
+With a card attached, `host/pqc_card.py` can exercise status, list, generate, get-public, delete, and sign over PC/SC. It is a bring-up tool, not the M2 SSH agent.
+
+The firmware does not implement host-side SSH agent or PKCS#11 support in this milestone.

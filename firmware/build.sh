@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Build the factory image with a project-local ESP-IDF install.
+set -eo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+idf="$root/esp-idf"
+idf_tag=v5.5
+export IDF_TOOLS_PATH="$root/.idf-tools"
+
+bash "$root/firmware/prepare.sh"
+if [[ ! -d "$idf/.git" ]]; then
+    git clone --branch "$idf_tag" --recursive https://github.com/espressif/esp-idf.git "$idf"
+fi
+if [[ $(git -C "$idf" rev-parse HEAD) != "$(git -C "$idf" rev-parse "refs/tags/$idf_tag^{commit}")" ]]; then
+    echo "Expected ESP-IDF $idf_tag at $idf" >&2
+    exit 1
+fi
+
+cd "$idf"
+if ! python3 tools/idf_tools.py check >/dev/null 2>&1 ||
+   ! python3 tools/idf_tools.py check-python-dependencies >/dev/null 2>&1; then
+    ./install.sh esp32s2
+fi
+source "$idf/export.sh"
+
+cd "$root/pico-openpgp"
+idf.py -DIDF_TARGET=esp32s2 -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" build

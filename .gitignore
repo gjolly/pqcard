@@ -1,0 +1,5 @@
+/pico-openpgp/
+/esp-idf/
+/.idf-tools/
+/host/lib/
+__pycache__/

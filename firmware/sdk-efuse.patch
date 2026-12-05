@@ -1,0 +1,157 @@
+--- a/src/otp/otp_esp32.c
++++ b/src/otp/otp_esp32.c
+@@ -27,12 +27,24 @@
+ #include "esp_efuse_table.h"
+ #include "byte_array.h"
+ 
++#ifdef ENABLE_OPENPGP_COMPOSITE
++#include "sdkconfig.h"
++#ifdef OPENPGP_HMAC_KEY_ID
++#include "esp_hmac.h"
++#endif
++#if defined(CONFIG_SECURE_BOOT) || defined(CONFIG_SECURE_FLASH_ENC_ENABLED) || \
++    defined(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK) || defined(CONFIG_NVS_ENCRYPTION)
++#error "This OpenPGP profile requires an ESP-IDF boot configuration without automatic eFuse provisioning"
++#endif
++#endif
++
+ #define OTP_KEY_1    EFUSE_BLK_KEY3
+ #define OTP_KEY_2    EFUSE_BLK_KEY4
+ 
+ uint8_t _otp_key_1[32] = {0};
+ uint8_t _otp_key_2[32] = {0};
+ 
++#ifndef ENABLE_OPENPGP_COMPOSITE
+ static const uint8_t esp_secure_boot_digest[32] = {
+     0x0c, 0x1e, 0xce, 0xf3, 0xb4, 0x8f, 0x4a, 0x81,
+     0x45, 0x6c, 0x85, 0x39, 0x15, 0xcc, 0x05, 0x36,
+@@ -167,6 +179,8 @@
+     return err;
+ }
+ 
++#endif
++
+ static esp_err_t read_key_from_efuse(esp_efuse_block_t block, byte_array_t key) {
+     const esp_efuse_desc_t **key_desc = esp_efuse_get_key(block);
+     if (!key_desc) {
+@@ -180,6 +194,24 @@
+         return false;
+     }
+ 
++#ifdef ENABLE_OPENPGP_COMPOSITE
++    // The composite build only reports this state. It cannot change it.
++    if (bootkey) {
++        *bootkey = 0xff;
++        for (esp_efuse_block_t block = EFUSE_BLK_KEY0; block < EFUSE_BLK_KEY_MAX; ++block) {
++            esp_efuse_purpose_t purpose = esp_efuse_get_key_purpose(block);
++            if (purpose >= ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST0 &&
++                purpose <= ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST2) {
++                uint8_t index = (uint8_t)(purpose - ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST0);
++                if (!esp_efuse_get_digest_revoke(index)) {
++                    *bootkey = index;
++                    break;
++                }
++            }
++        }
++    }
++    return true;
++#else
+     uint8_t preferred = SECURE_BOOT_BOOTKEY_INDEX;
+     if (preferred <= 2 && esp_find_secure_boot_block(preferred, NULL)
+         && !esp_efuse_get_digest_revoke(preferred)) {
+@@ -198,11 +230,12 @@
+         }
+     }
+     return false;
++#endif
+ }
+ 
+ bool otp_platform_is_secure_boot_locked(void) {
+     uint8_t bootkey_idx = 0xFF;
+-    if (!otp_platform_is_secure_boot_enabled(&bootkey_idx)) {
++    if (!otp_platform_is_secure_boot_enabled(&bootkey_idx) || bootkey_idx > 2) {
+         return false;
+     }
+ 
+@@ -218,6 +251,11 @@
+ }
+ 
+ int otp_platform_enable_secure_boot(uint8_t bootkey, bool secure_lock) {
++#ifdef ENABLE_OPENPGP_COMPOSITE
++    (void)bootkey;
++    (void)secure_lock;
++    return ESP_ERR_NOT_SUPPORTED;
++#else
+     if (bootkey > 2) {
+         return ESP_ERR_INVALID_ARG;
+     }
+@@ -281,9 +319,40 @@
+     }
+ 
+     return PICOKEYS_OK;
+-}
++#endif
++}
++
++#ifdef ENABLE_OPENPGP_COMPOSITE
++static const uint8_t *read_existing_user_key(esp_efuse_block_t block, uint8_t key[32]) {
++    if (esp_efuse_get_key_purpose(block) != ESP_EFUSE_KEY_PURPOSE_USER ||
++            esp_efuse_key_block_unused(block) || esp_efuse_get_key_dis_read(block)) {
++        return NULL;
++    }
++    ESP_ERROR_CHECK(read_key_from_efuse(block, BYTE_ARRAY(key, 32)));
++    static const uint8_t zero[32] = {0};
++    return memcmp(key, zero, sizeof(zero)) == 0 ? NULL : key;
++}
++#endif
+ 
+ void otp_platform_init(const uint8_t **otp_key_1_out, const uint8_t **otp_key_2_out) {
++#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef OPENPGP_HMAC_KEY_ID
++    const esp_efuse_block_t block = EFUSE_BLK_KEY0 + OPENPGP_HMAC_KEY_ID;
++    static const uint8_t domain[] = "Pico OpenPGP ESP32-S2 storage root v1";
++    if (esp_efuse_get_key_purpose(block) != ESP_EFUSE_KEY_PURPOSE_HMAC_UP ||
++            !esp_efuse_get_key_dis_read(block) ||
++            !esp_efuse_get_key_dis_write(block) ||
++            !esp_efuse_get_keypurpose_dis_write(block)) {
++        ESP_ERROR_CHECK(ESP_ERR_INVALID_STATE);
++    }
++    ESP_ERROR_CHECK(esp_hmac_calculate(OPENPGP_HMAC_KEY_ID, domain,
++                                      sizeof(domain) - 1, _otp_key_1));
++    *otp_key_1_out = _otp_key_1;
++#else
++    *otp_key_1_out = read_existing_user_key(OTP_KEY_1, _otp_key_1);
++#endif
++    *otp_key_2_out = read_existing_user_key(OTP_KEY_2, _otp_key_2);
++#else
+     esp_err_t ret = 0;
+     uint16_t write_otp[2] = {0xFFFF, 0xFFFF};
+ 
+@@ -339,4 +408,5 @@
+             }
+         }
+     }
+-}
++#endif
++}
+--- a/config/esp32/components/pico-keys-sdk/CMakeLists.txt
++++ b/config/esp32/components/pico-keys-sdk/CMakeLists.txt
+@@ -14,6 +14,7 @@
+     bootloader_support
+     app_update
+     esp_partition
++    esp_hw_support
+     spi_flash
+     esp_tinyusb
+     efuse
+@@ -56,3 +57,10 @@
+ )
+ 
+ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
++
++if(ENABLE_OPENPGP_COMPOSITE AND NOT "${OPENPGP_HMAC_KEY_ID}" STREQUAL "")
++    if(NOT "${OPENPGP_HMAC_KEY_ID}" MATCHES "^[0-5]$")
++        message(FATAL_ERROR "OPENPGP_HMAC_KEY_ID must be one key block index from 0 to 5")
++    endif()
++    target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_HMAC_KEY_ID=${OPENPGP_HMAC_KEY_ID})
++endif()

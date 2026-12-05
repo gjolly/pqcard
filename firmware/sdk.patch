@@ -1,0 +1,72 @@
+--- a/cmake/deps.cmake
++++ b/cmake/deps.cmake
+@@ -122,6 +122,8 @@
+ endif()
+ if(ENABLE_PQC)
+     picokeys_sync_dep(mlkem_dep "${PICOKEYS_MLKEM_REPO}" "${PICOKEYS_MLKEM_REF}" "${MLKEM_PATH}")
++endif()
++if(ENABLE_PQC OR ENABLE_OPENPGP_COMPOSITE)
+     picokeys_sync_dep(mldsa_dep "${PICOKEYS_MLDSA_REPO}" "${PICOKEYS_MLDSA_REF}" "${MLDSA_PATH}")
+ endif()
+ if(ENABLE_LIBCVC)
+--- a/picokeys_sdk_import.cmake
++++ b/picokeys_sdk_import.cmake
+@@ -76,6 +76,12 @@
+         pico-keys-sdk/config/esp32/components/pico-keys-sdk
+     )
+     set(COMPONENTS ${PICOKEYS_COMPONENTS} pico-keys-sdk)
++    if(ENABLE_OPENPGP_COMPOSITE)
++        list(APPEND EXTRA_COMPONENT_DIRS
++            pico-keys-sdk/config/esp32/components/mldsa65
++            pico-keys-sdk/config/esp32/components/mldsa87
++        )
++    endif()
+     if (USB_ITF_HID)
+         list(APPEND EXTRA_COMPONENT_DIRS
+             pico-keys-sdk/config/esp32/components/tinycbor
+--- a/config/esp32/components/mldsa65/CMakeLists.txt
++++ b/config/esp32/components/mldsa65/CMakeLists.txt
+@@ -11,9 +11,16 @@
+ )
+ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
+ 
++if(ENABLE_OPENPGP_COMPOSITE AND NOT ENABLE_PQC)
++    set(MLDSA_SHARED_MODE MLD_CONFIG_MULTILEVEL_WITH_SHARED)
++else()
++    set(MLDSA_SHARED_MODE MLD_CONFIG_MULTILEVEL_NO_SHARED)
++endif()
++
+ target_compile_definitions(${COMPONENT_LIB} PRIVATE
+     MLD_CONFIG_PARAMETER_SET=65
+-    MLD_CONFIG_MULTILEVEL_NO_SHARED
++    ${MLDSA_SHARED_MODE}
++    $<$<BOOL:${ENABLE_OPENPGP_COMPOSITE}>:MLD_CONFIG_REDUCE_RAM>
+     MLD_CONFIG_NAMESPACE_PREFIX=mldsa
+ )
+ 
+--- a/config/esp32/components/mldsa87/CMakeLists.txt
++++ b/config/esp32/components/mldsa87/CMakeLists.txt
+@@ -14,6 +14,7 @@
+ target_compile_definitions(${COMPONENT_LIB} PRIVATE
+     MLD_CONFIG_PARAMETER_SET=87
+     MLD_CONFIG_MULTILEVEL_NO_SHARED
++    $<$<BOOL:${ENABLE_OPENPGP_COMPOSITE}>:MLD_CONFIG_REDUCE_RAM>
+     MLD_CONFIG_NAMESPACE_PREFIX=mldsa
+ )
+ 
+--- a/src/compat/esp_compat.h
++++ b/src/compat/esp_compat.h
+@@ -43,7 +43,12 @@
+     func(NULL);
+     vTaskDelete(NULL);
+ }
+-#define multicore_launch_func_core1(func) xTaskCreatePinnedToCore(task_wrapper, "core1", 4096*ITF_TOTAL*2, (void *)func, CONFIG_TINYUSB_TASK_PRIORITY - 2, &hcore1, ESP32_CORE1)
++#ifdef ENABLE_OPENPGP_COMPOSITE
++#define PICOKEYS_CARD_TASK_STACK_SIZE (64 * 1024)
++#else
++#define PICOKEYS_CARD_TASK_STACK_SIZE (4096 * ITF_TOTAL * 2)
++#endif
++#define multicore_launch_func_core1(func) xTaskCreatePinnedToCore(task_wrapper, "core1", PICOKEYS_CARD_TASK_STACK_SIZE, (void *)func, CONFIG_TINYUSB_TASK_PRIORITY - 2, &hcore1, ESP32_CORE1)
+ #define multicore_reset_core1() do { if (hcore1) { eTaskState e = eTaskGetState(hcore1); if (e <= eSuspended) { vTaskDelete(hcore1); }} }while(0)
+ #define sleep_ms(a) vTaskDelay(a / portTICK_PERIOD_MS)
+ static inline uint32_t board_millis(void) {

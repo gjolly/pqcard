@@ -307,7 +307,8 @@ mldsa_pk_len(2) || mldsa_pk
 4. Builds `m'` from the stored label and the 64-byte digest.
 5. Signs with ML-DSA using `ctx = label`.
 6. Signs with the classical algorithm over `m'`.
-7. Waits for the button if `flags & 1`.
+7. Waits up to 30 seconds (or the configured button timeout) if `flags & 1`.
+   A timeout returns `0x6600`, distinguishable from a PIN error.
 8. Increments the OpenPGP signature counter.
 9. Returns `mldsa_sig || classical_sig` in SSH order.
 
@@ -356,7 +357,11 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
 - The bring-up tool exposes disabling presence only as
   `keygen --unsafe-no-button`, which prints a warning. This is development-only
   and not part of the normal M2/M3 CLI.
-- On button timeout, return a status the agent can distinguish from a bad PIN.
+- Send `EV_PRESS_BUTTON_WITH_TIMEOUT(...)`, not a bare `EV_PRESS_BUTTON`; a
+  zero timeout makes the SDK complete the wait immediately. Use the configured
+  button timeout, falling back to 30 seconds.
+- On button timeout, return `0x6600`, which the agent can distinguish from a bad
+  PIN.
 - Increment the OpenPGP signature counter on each successful `PQC_SIGN`, and
   fail the command if the counter cannot be updated.
 

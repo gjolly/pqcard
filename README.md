@@ -117,7 +117,7 @@ The same firmware also exposes the experimental SSH-composite key store describe
 - Levels 44, 65, and 87 are compiled in; classical Ed25519, Ed448, ECDSA P-256, P-384, and P-521 are accepted.
 - The card builds `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)` from the label stored with the key.
 - ML-DSA signs `m'` with `ctx = label`. EdDSA signs `m'` directly. ECDSA hashes `m'` with SHA-256/384/512 for P-256/384/521 and returns fixed-width `r || s`.
-- Generate/import/delete require PW3. Sign requires PW1. Per-key button approval defaults on.
+- Generate/import/delete require PW3. Sign requires PW1. Per-key button approval defaults on; signing waits up to 30 seconds for BOOT and returns `6600` on timeout.
 - `PQC_SIGN` increments the OpenPGP signature counter and blinks the green LED after a successful private-key use, matching the OpenPGP path.
 - Import accepts only private material. The card derives both public keys and returns them, so the host can compare the result with the expected public key.
 

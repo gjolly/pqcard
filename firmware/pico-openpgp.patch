@@ -201,9 +201,10 @@ index 4eb7a58..6267ae5 100644
  #include "serial.h"
  #include "version.h"
  #include "random.h"
-@@ -301,22 +304,31 @@ int openpgp_process_apdu(void);
+@@ -301,22 +304,37 @@ int openpgp_process_apdu(void);
  
  extern uint32_t board_button_read(void);
++extern uint32_t button_timeout_seconds(void);
  
 -bool wait_button_pressed_fid(uint16_t fid) {
 +bool wait_button_pressed_required(bool required) {
@@ -212,6 +213,11 @@ index 4eb7a58..6267ae5 100644
 -    file_t *ef = file_search_by_fid(fid, NULL, SPECIFY_ANY);
 -    if (ef && ef->data && file_get_data(ef)[0] > 0) {
 +    if (required) {
++        uint32_t timeout = button_timeout_seconds();
++        if (timeout == 0) {
++            timeout = 30;
++        }
++        val = EV_PRESS_BUTTON_WITH_TIMEOUT(timeout);
          queue_try_add(&card_to_usb_q, &val);
          do {
              queue_remove_blocking(&usb_to_card_q, &val);

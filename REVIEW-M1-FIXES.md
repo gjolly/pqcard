@@ -1,6 +1,6 @@
 # M1 review fixes
 
-Status: implemented; hardware smoke test deferred  
+Status: implemented; hardware smoke test passed  
 Repository: `/home/gauthier/dev/esp32-security-module/openpgp`  
 Spec: `SPEC-PQCARD.md`  
 Scope: fixes from the M1 code review, before M2 starts.
@@ -24,9 +24,16 @@ composite glue, SSH encoders, and transport assumptions.
   descriptor, ML-DSA seed, and classical private key. The card derives both
   public keys and returns them for the host to compare. Import fits a short
   APDU for both SSH algorithms. The spec and README were updated.
-- **Task 3 — deferred.** No card was flashed in this session. The complete
-  smoke-test sequence remains required before M2; flashing still needs an
-  explicit user request.
+- **Task 3 — done.** Flashed a LOLIN S2 Mini and ran the full smoke test:
+  status/list, keygen for both algorithms, get with OpenSSH fingerprints, SSHSIG
+  signing verified with OpenSSH for both algorithms, button success and timeout,
+  import of external keys with public-key comparison, persistence across reset,
+  and delete. See [Hardware test result](#hardware-test-result).
+- **Task 3 finding — fixed.** The per-key button gate did not wait: the firmware
+  sent `EV_PRESS_BUTTON` with a zero timeout, so `button_wait_start_timeout(0)`
+  completed immediately. `wait_button_pressed_required()` now sends the event
+  with `button_timeout_seconds()` and a 30-second fallback. Re-tested: signing
+  waits, and a no-button attempt returns `0x6600` after about 32 seconds.
 - **Task 4 — done.** `PQC_SIGN` increments the OpenPGP signature counter and
   fails the command if the counter cannot be updated.
 - **Task 5 — done.** `--no-button` is now `--unsafe-no-button` and prints a
@@ -202,6 +209,36 @@ No card has been exercised yet. Before M2:
 Do not flash unless the user explicitly asks; record the result in the
 session summary.
 
+### Hardware test result
+
+Board: LOLIN S2 Mini, full build flashed twice (initial M1 image and the button
+gate fix). Card state after the test: generated keys remain in slots 0 and 1;
+the imported test keys in slots 2 and 3 were deleted.
+
+- `status`: `version=1 slots=8 pw1_retries=3 pw3_retries=3`, levels
+  `44,65,87`.
+- `keygen` for both algorithms succeeded. Fingerprints:
+  - slot 0 `ssh-mldsa44-ed25519`: `SHA256:XQn+pPwgpzWLMDXjH9GOaNecj2J83r01wtXtuWMG7/I`
+  - slot 1 `ssh-mldsa87-p384`: `SHA256:bMu3iG86uPzWE3lStN8JMEdWOlN0cl2mIZqDreped3Y`
+- `get` returned standard `.pub` lines. `ssh-keygen -lf` accepted slot 0 with
+  stock OpenSSH. The stock build lacks `ssh-mldsa87-p384`, so slot 1 was checked
+  with the build under `~/dev/esp32-security-module/ssh-upstream/`; its wire
+  layout was also checked directly (nested uncompressed `Q`, 97 bytes).
+- `PQC_SIGN` produced SSHSIG signatures that both verified:
+  - `Good "file" signature for test@pqcard with MLDSA44-ED25519 key ...`
+  - `Good "file" signature for test@pqcard with MLDSA87-P384 key ...`
+- Largest responses worked through GET RESPONSE chaining: slot-1 public key
+  (2717-byte blob) and slot-1 signature (4757-byte SSH blob).
+- Button gate after the fix: signing waits for BOOT; a no-button attempt
+  returned `Card returned 6600` after 32 seconds.
+- Slim import: external keys generated with the ML-DSA-87 OpenSSH build were
+  imported into slots 2 and 3. The card returned exactly the expected public
+  keys:
+  - slot 2: `SHA256:EoQGQRGjSDfvYMn3kOfyafb9tt3FLer8uK17d7j02ng`
+  - slot 3: `SHA256:5B5bSY/DUELS6RDYAmXcTZJgOHKmO2nbFhQlY4d2dLw`
+- All four keys survived a reset with unchanged fingerprints. Import plus
+  delete left only slots 0 and 1.
+
 ## Task 4 — Decide signature counter behavior (Medium/Low)
 
 `cmd_pqc_sign()` calls `signal_private_key_use()` but not `inc_sig_count()`.
@@ -278,8 +315,8 @@ Do not flash unless explicitly requested.
 - [x] If slim import: firmware import changed, docs updated, build passes.
 - [ ] If extended APDU: hardware import test recorded. (Not applicable; slim
       import chosen.)
-- [x] Hardware smoke test for generate/list/get/delete/sign — **deferred** with
-      this note; no card was flashed in this session.
+- [x] Hardware smoke test for generate/list/get/delete/sign — passed; see
+      [Hardware test result](#hardware-test-result).
 - [x] Signature counter decision recorded/implemented.
 - [x] `--no-button` policy recorded.
 - [x] PQC UIF/LED decision recorded.

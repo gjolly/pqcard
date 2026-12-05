@@ -32,8 +32,8 @@ board. It is now a secondary mode; see [`docs/OPENPGP.md`](docs/OPENPGP.md).
 The pinned roadmap is issue
 [#6](https://github.com/gjolly/esp32s2-security-module/issues/6). The detailed
 design and APDU contract are in [`SPEC-PQCARD.md`](SPEC-PQCARD.md); the M1
-review and hardware results are in
-[`REVIEW-M1-FIXES.md`](REVIEW-M1-FIXES.md).
+hardware results are in
+[`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md).
 
 ## Architecture
 
@@ -188,7 +188,7 @@ PQC and OpenPGP UIF. Regression coverage for suites 30/31 is tracked in
 | `host/pqc_encoding.py` | SSH encoding helpers |
 | `host/test_pqc_encoding.py` | Host-side unit tests |
 | `SPEC-PQCARD.md` | Design and APDU contract |
-| `REVIEW-M1-FIXES.md` | M1 review and hardware results |
+| `docs/M1-VALIDATION.md` | M1 hardware validation results |
 | `docs/OPENPGP.md` | Legacy OpenPGP firmware guide |
 
 ## Project tracking

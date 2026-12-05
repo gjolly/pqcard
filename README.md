@@ -5,6 +5,14 @@ composite ML-DSA private keys. The target use case is OpenSSH:
 
 - `ssh-mldsa44-ed25519` (ML-DSA-44 + Ed25519)
 - `ssh-mldsa87-p384` (ML-DSA-87 + ECDSA P-384)
+- `ecdsa-sha2-nistp521` (standalone ECDSA P-521, transitional classical key)
+
+`ssh-mldsa44-ed25519` and `ssh-mldsa87-p384` are the post-quantum composite
+target. `ecdsa-sha2-nistp521` is deliberately **not** post-quantum: we expose
+it so users can carry a hardware-backed P-521 key today, while server-side
+software and distro OpenSSH catch up and start accepting the composite
+algorithms. It is a transition bridge, not a replacement for PQC. Users should
+move to a composite ML-DSA key once their servers and clients support it.
 
 The private keys never leave the card. A small host agent exposes them through
 `SSH_AUTH_SOCK`, so normal OpenSSH tools can use them:
@@ -57,22 +65,29 @@ used directly because it expects the private key in host memory.
 
 ## Current firmware (M1)
 
-- 8 composite key slots (`0x1020`–`0x1027`), independent of the OpenPGP suites.
+- 8 key slots (`0x1020`–`0x1027`), independent of the OpenPGP suites.
 - ML-DSA-44/65/87 compiled in.
-- Classical components: Ed25519, Ed448, ECDSA P-256/P-384/P-521.
+- Composite classical components: Ed25519, Ed448, ECDSA P-256/P-384/P-521.
+- Standalone `ecdsa-sha2-nistp521` keys for GitHub-compatible accounts during
+  the transition to PQC. This mode has no ML-DSA component.
 - Generate, import, delete, get-public, and sign commands.
 - SSH composite construction:
   `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)`.
 - ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA uses the
   curve hash and returns fixed-width `r || s`.
+- Standalone ECDSA P-521 signs the SSH SHA-512 digest directly and returns
+  fixed-width `r || s`; the host wraps it in the standard SSH ECDSA signature
+  format.
 - Signing requires PW1; generate/import/delete require PW3.
 - Per-key BOOT-button approval, 30-second timeout, `0x6600` on timeout.
 - Encrypted key container; no private-key export operation.
 - OpenPGP signature counter and green LED signal on successful use.
 
-Hardware validation covered both SSH algorithms, OpenSSH `.pub`/SSHSIG
-verification, the largest response chaining, import, button success/timeout,
-persistence across reset/reflash, and delete.
+Hardware validation covered both composite SSH algorithms, OpenSSH
+`.pub`/SSHSIG verification, the largest response chaining, import, button
+success/timeout, persistence across reset/reflash, and delete. The standalone
+P-521 path is covered by host tests and a clean firmware build; card-level
+hardware validation is the remaining step.
 
 ## Build and flash
 
@@ -117,11 +132,21 @@ nix run .#pqcard -- --reader "your reader name" \
 nix run .#pqcard -- --reader "your reader name" \
   get --slot 0 --alg ssh-mldsa44-ed25519 > id_pqc.pub
 ssh-keygen -lf id_pqc.pub
+
+# Transitional, GitHub-compatible classical key:
+nix run .#pqcard -- --reader "your reader name" \
+  keygen --slot 1 --alg ecdsa-sha2-nistp521
+nix run .#pqcard -- --reader "your reader name" \
+  get --slot 1 --alg ecdsa-sha2-nistp521 > id_ecdsa_p521.pub
 ```
 
 `get` and `keygen` print a standard base64 `.pub` line. `ssh-keygen -lf`
 accepts `ssh-mldsa44-ed25519` with stock OpenSSH 10.6+. For
 `ssh-mldsa87-p384`, use the patched build described below.
+`ecdsa-sha2-nistp521` is a standard key type accepted by stock OpenSSH and
+GitHub today, so it needs no patched client. Remember that this key is
+classical-only and exists to bridge the transition; use a composite key when
+your servers support one.
 
 The host-side encoders and the composite message construction have unit tests
 that do not need a card:
@@ -155,7 +180,8 @@ ssh-add -L
 The agent implements `SSH2_AGENTC_REQUEST_IDENTITIES` and
 `SSH2_AGENTC_SIGN_REQUEST`, plus lock/unlock, remove-identity, and remove-all.
 It enumerates the card with `PQC_LIST` + get-public and supports
-`ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
+`ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`, and the transitional standalone
+`ecdsa-sha2-nistp521` key type.
 
 On the first signature it asks for PW1. The PIN is cached in memory for
 `--pin-timeout` seconds (default 300) and cleared on lock or card reset. Use
@@ -198,6 +224,10 @@ same agent with a real card and the `sshd` harness described below.
 
 ## OpenSSH testing
 
+`ecdsa-sha2-nistp521` is a standard SSH key type. It works with stock OpenSSH
+and GitHub, and is intended for users who need a hardware-backed key before
+their server environment supports composite ML-DSA signatures.
+
 `ssh-mldsa44-ed25519` is in stock OpenSSH 10.6+.
 
 `ssh-mldsa87-p384` is newer than the 10.6p2 release. Use a build containing
@@ -227,6 +257,9 @@ On the server, add `PubkeyAcceptedAlgorithms +ssh-mldsa87-p384` to
   storage design. See [`docs/OPENPGP.md`](docs/OPENPGP.md) for the optional HMAC
   eFuse-backed storage root.
 - `keygen --unsafe-no-button` exists only for development and prints a warning.
+- The standalone `ecdsa-sha2-nistp521` key type is classical-only and is not
+  post-quantum. It exists so users can keep a hardware-backed key while server
+  and distro support for composite ML-DSA catches up.
 - This firmware has not been audited for production use.
 
 ## Legacy OpenPGP mode

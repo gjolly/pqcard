@@ -129,7 +129,7 @@ def command_sign(connection, args):
     verify_pin(connection, 0x81)
     signature = apdu(connection, PQC_INS_SIGN, 0x9E, args.slot, digest,
                      response_size=8192)
-    ml_len = pqc.MLDSA_SIGNATURE_SIZES[alg.level]
+    ml_len = pqc.MLDSA_SIGNATURE_SIZES.get(alg.level, 0)
     classical_len = pqc.CLASSICAL_SIGNATURE_SIZES[alg.classical]
     if len(signature) != ml_len + classical_len:
         raise ValueError(f"unexpected signature length {len(signature)}")

@@ -55,8 +55,11 @@ class CompositeMessageTests(unittest.TestCase):
                          b"COMPSIG-MLDSA44-Ed25519-SHA512")
         self.assertEqual(pqc.ALGORITHMS["ssh-mldsa87-p384"].label,
                          b"COMPSIG-MLDSA87-ECDSA-P384-SHA512")
+        self.assertEqual(pqc.ALGORITHMS["ecdsa-sha2-nistp521"].label,
+                         b"ecdsa-sha2-nistp521")
         self.assertEqual(pqc.ALGORITHMS["ssh-mldsa44-ed25519"].level, 44)
         self.assertEqual(pqc.ALGORITHMS["ssh-mldsa87-p384"].level, 87)
+        self.assertEqual(pqc.ALGORITHMS["ecdsa-sha2-nistp521"].level, 0)
 
     def test_rejects_bad_digest_and_label(self):
         with self.assertRaises(ValueError):
@@ -106,6 +109,17 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(q_end, len(body))
         self.assertEqual(end, len(blob))
 
+    def test_public_key_standalone_p521(self):
+        q = b"\x04" + bytes((i * 11) & 0xFF for i in range(132))
+        blob = pqc.encode_public_key("ecdsa-sha2-nistp521", b"", q)
+        name, offset = parse_string(blob)
+        curve, offset = parse_string(blob, offset)
+        encoded_q, end = parse_string(blob, offset)
+        self.assertEqual(name, b"ecdsa-sha2-nistp521")
+        self.assertEqual(curve, b"nistp521")
+        self.assertEqual(encoded_q, q)
+        self.assertEqual(end, len(blob))
+
     def test_signature_ed25519(self):
         ml = bytes((i * 13) & 0xFF for i in range(2420))
         ed = bytes((i * 17) & 0xFF for i in range(64))
@@ -133,6 +147,20 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(offset, len(body))
         self.assertEqual(end, len(blob))
 
+    def test_signature_standalone_p521_fixed_width_mpint(self):
+        r = b"\x80" + bytes(range(65))
+        s = bytes(65) + b"\x01"
+        blob = pqc.encode_signature("ecdsa-sha2-nistp521", b"", r + s)
+        name, offset = parse_string(blob)
+        inner, end = parse_string(blob, offset)
+        self.assertEqual(name, b"ecdsa-sha2-nistp521")
+        encoded_r, offset = parse_string(inner, 0)
+        encoded_s, offset = parse_string(inner, offset)
+        self.assertEqual(encoded_r, b"\x00" + r)
+        self.assertEqual(encoded_s, b"\x01")
+        self.assertEqual(offset, len(inner))
+        self.assertEqual(end, len(blob))
+
     def test_rejects_wrong_component_sizes(self):
         with self.assertRaises(ValueError):
             pqc.encode_public_key("ssh-mldsa44-ed25519", b"\x00" * 1311, b"\x00" * 32)
@@ -140,6 +168,12 @@ class SshEncodingTests(unittest.TestCase):
             pqc.encode_public_key("ssh-mldsa87-p384", b"\x00" * 2592, b"\x00" * 96)
         with self.assertRaises(ValueError):
             pqc.encode_signature("ssh-mldsa44-ed25519", b"\x00" * 2420, b"\x00" * 63)
+        with self.assertRaises(ValueError):
+            pqc.encode_public_key("ecdsa-sha2-nistp521", b"\x00", b"\x04" + b"\x00" * 132)
+        with self.assertRaises(ValueError):
+            pqc.encode_public_key("ecdsa-sha2-nistp521", b"", b"\x04" + b"\x00" * 131)
+        with self.assertRaises(ValueError):
+            pqc.encode_signature("ecdsa-sha2-nistp521", b"\x00", b"\x00" * 132)
 
     def test_fingerprint_shape(self):
         blob = pqc.encode_public_key("ssh-mldsa44-ed25519", b"\x01" * 1312, b"\x02" * 32)
@@ -152,8 +186,10 @@ class PublicKeyLineTests(unittest.TestCase):
     @staticmethod
     def public_response(algorithm):
         alg = pqc.ALGORITHMS[algorithm]
-        ml = bytes((i * 7) & 0xFF for i in range(pqc.MLDSA_PUBLIC_SIZES[alg.level]))
+        ml = bytes((i * 7) & 0xFF for i in range(pqc.MLDSA_PUBLIC_SIZES.get(alg.level, 0)))
         classical = bytes((i * 3) & 0xFF for i in range(pqc.CLASSICAL_PUBLIC_SIZES[alg.classical]))
+        if alg.classical.startswith("p"):
+            classical = b"\x04" + classical[1:]
         return (len(ml).to_bytes(2, "big") + ml
                 + len(classical).to_bytes(2, "big") + classical), ml, classical
 
@@ -167,6 +203,23 @@ class PublicKeyLineTests(unittest.TestCase):
         blob = base64.b64decode(fields[1], validate=True)
         self.assertEqual(blob, pqc.encode_public_key(algorithm, ml, classical))
         self.assertNotEqual(fields[1], blob.hex())
+
+    def test_standalone_p521_line_is_standard_ssh_key(self):
+        algorithm = "ecdsa-sha2-nistp521"
+        response, ml, classical = self.public_response(algorithm)
+        self.assertEqual(ml, b"")
+        line = bringup.public_key_line(algorithm, response, "github")
+        fields = line.split(" ")
+        self.assertEqual(fields[0], "ecdsa-sha2-nistp521")
+        blob = base64.b64decode(fields[1], validate=True)
+        self.assertEqual(blob, pqc.encode_public_key(algorithm, b"", classical))
+        name, offset = parse_string(blob)
+        curve, offset = parse_string(blob, offset)
+        encoded_q, offset = parse_string(blob, offset)
+        self.assertEqual(name, b"ecdsa-sha2-nistp521")
+        self.assertEqual(curve, b"nistp521")
+        self.assertEqual(encoded_q, classical)
+        self.assertEqual(offset, len(blob))
 
     def test_line_omits_empty_comment(self):
         algorithm = "ssh-mldsa44-ed25519"

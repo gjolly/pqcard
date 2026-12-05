@@ -532,8 +532,8 @@ class PqcCardBackend:
                         describe_status(retry_error.status)
                     ) from retry_error
 
-            mldsa_length = pqc.MLDSA_SIGNATURE_SIZES[key.algorithm.level]
             classical_length = pqc.CLASSICAL_SIGNATURE_SIZES[key.algorithm.classical]
+            mldsa_length = pqc.MLDSA_SIGNATURE_SIZES.get(key.algorithm.level, 0)
             if len(signature) != mldsa_length + classical_length:
                 raise AgentError(
                     f"card returned {len(signature)} signature bytes, expected "

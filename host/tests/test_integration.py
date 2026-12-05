@@ -119,6 +119,33 @@ class AgentIntegrationTests(unittest.TestCase):
         algorithms = [line.split()[0] for line in public.stdout.splitlines() if line]
         self.assertEqual(algorithms, ["ssh-mldsa44-ed25519", "ssh-mldsa87-p384"])
 
+    @unittest.skipUnless(shutil.which("ssh-add"), "ssh-add is not available")
+    @unittest.skipUnless(
+        ssh_supports("ecdsa-sha2-nistp521"),
+        "this ssh-add does not support ecdsa-sha2-nistp521",
+    )
+    def test_ssh_add_lists_standalone_p521(self):
+        p521_key = make_agent_key(name="ecdsa-sha2-nistp521", slot=2)
+        self.server.stop()
+        self.agent = agent.Agent(FakeBackend([self.key, p521_key]))
+        self.server = agent.AgentServer(self.socket_path, self.agent)
+        self.server.start()
+
+        listed = self._ssh_add("-l")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn(pqc.fingerprint(p521_key.key_blob), listed.stdout)
+
+        public = self._ssh_add("-L")
+        self.assertEqual(public.returncode, 0, public.stderr)
+        lines = dict(
+            (line.split()[0], line.split()[1])
+            for line in public.stdout.splitlines() if line
+        )
+        self.assertEqual(
+            base64.b64decode(lines["ecdsa-sha2-nistp521"]),
+            p521_key.key_blob,
+        )
+
     def test_raw_signature_response(self):
         request = (
             bytes([agent.SSH_AGENTC_SIGN_REQUEST])

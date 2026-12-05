@@ -21,16 +21,24 @@ P384_PUBLIC = bytes.fromhex(
     "480d359c4ec72cab4739ee54fa338a3094e9c5eb5ae2f168f011debd3205af6f"
     "e8f56ecbe01955d18d08751056f9ae2caaf6ffe8f2286f094c12aa5f8320a3ed"
 )
+P521_PUBLIC = bytes.fromhex(
+    "040004688660b8d0c0be2bed8183e2c4fce8d017aa6ddca98f4d1e1f0e640d05e6"
+    "d75552442c7a3ae26dc25a9d1b6584010a1a6fc04668a304118baf58f0f4a7e87d"
+    "4600ee2b500c868bc92ed9d7da6e925ce2d5647840c86a8312161d04500e74dce2"
+    "570ebbbb0b8d0571f31d5cb382324a489ece366d24f5b4786b443796a44e620129"
+    "88"
+)
+PUBLIC_POINTS = {"p384": P384_PUBLIC, "p521": P521_PUBLIC}
 
 
 def make_agent_key(name="ssh-mldsa44-ed25519", slot=0, comment=b"test key",
                    flags=agent.PQC_FLAG_REQUIRE_BUTTON):
     algorithm = pqc.ALGORITHMS[name]
     mldsa_public = bytes((index * 7) & 0xFF
-                         for index in range(pqc.MLDSA_PUBLIC_SIZES[algorithm.level]))
+                         for index in range(pqc.MLDSA_PUBLIC_SIZES.get(algorithm.level, 0)))
     size = pqc.CLASSICAL_PUBLIC_SIZES[algorithm.classical]
-    if algorithm.classical == "p384":
-        classical_public = P384_PUBLIC
+    if algorithm.classical in PUBLIC_POINTS:
+        classical_public = PUBLIC_POINTS[algorithm.classical]
     else:
         classical_public = bytes((index * 3) & 0xFF for index in range(size))
         if algorithm.classical.startswith("p"):
@@ -40,7 +48,7 @@ def make_agent_key(name="ssh-mldsa44-ed25519", slot=0, comment=b"test key",
 
 
 def fake_signature(algorithm):
-    mldsa = b"\xA1" * pqc.MLDSA_SIGNATURE_SIZES[algorithm.level]
+    mldsa = b"\xA1" * pqc.MLDSA_SIGNATURE_SIZES.get(algorithm.level, 0)
     classical = b"\xB2" * pqc.CLASSICAL_SIGNATURE_SIZES[algorithm.classical]
     return pqc.encode_signature(algorithm, mldsa, classical)
 
@@ -225,6 +233,21 @@ class AgentProtocolTests(unittest.TestCase):
         response = self.agent.handle(sign_request(new_key.key_blob, b"hello"))
         self.assertEqual(response[0], agent.SSH2_AGENT_SIGN_RESPONSE)
 
+    def test_standalone_p521_key_signs_without_mldsa(self):
+        key = make_agent_key(name="ecdsa-sha2-nistp521", slot=2)
+        backend = FakeBackend([key])
+        agent_instance = agent.Agent(backend)
+        response = agent_instance.handle(sign_request(key.key_blob, b"hello"))
+        self.assertEqual(response[0], agent.SSH2_AGENT_SIGN_RESPONSE)
+        signature, offset = agent.read_string(response, 1)
+        self.assertEqual(offset, len(response))
+        self.assertEqual(signature, fake_signature(key.algorithm))
+        name, inner_offset = agent.read_string(signature, 0)
+        inner, inner_end = agent.read_string(signature, inner_offset)
+        self.assertEqual(name, b"ecdsa-sha2-nistp521")
+        self.assertEqual(inner_end, len(signature))
+        self.assertEqual(len(inner), 2 * (4 + 67))
+
 
 class FakeConnection:
     """Minimal PC/SC connection that answers the M1 vendor APDUs."""
@@ -338,6 +361,30 @@ class CardBackendTests(unittest.TestCase):
             keys[0].key_blob,
             pqc.encode_public_key(self.algorithm, self.mldsa_public, self.classical_public),
         )
+
+    def test_standalone_p521_record_is_a_standard_ssh_key(self):
+        algorithm = pqc.ALGORITHMS["ecdsa-sha2-nistp521"]
+        record = list_record(
+            0, 0, pqc.CLASSICAL_IDS["p521"], 1,
+            algorithm.label, b"github key",
+        )
+        signature = b"\xB2" * pqc.CLASSICAL_SIGNATURE_SIZES["p521"]
+        connection = FakeConnection(
+            record, public_response(b"", P521_PUBLIC), signature=signature
+        )
+        backend = self.backend(connection, prompter=lambda reference: b"123456")
+
+        keys = backend.identities()
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0].algorithm.name, "ecdsa-sha2-nistp521")
+        self.assertEqual(
+            keys[0].key_blob,
+            pqc.encode_public_key(algorithm, b"", P521_PUBLIC),
+        )
+
+        blob = backend.sign(keys[0], b"hello")
+        self.assertEqual(connection.sign_digests, [hashlib.sha512(b"hello").digest()])
+        self.assertEqual(blob, pqc.encode_signature(algorithm, b"", signature))
 
     def test_unsupported_record_is_skipped(self):
         record = list_record(0, 65, 1, 1, b"COMPSIG-MLDSA65-Ed25519-SHA512", b"x")

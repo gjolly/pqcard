@@ -84,16 +84,21 @@ Already present:
 - Host PC/SC helper (`host/src/pqcard/openpgp.py`) with short APDUs and GET RESPONSE.
 - Pinned ESP-IDF 5.5, pico-openpgp, pico-keys-sdk, mldsa-native.
 
-Missing for this spec:
+Implemented for this spec:
 
-- ML-DSA-44.
-- ECDSA P-256/P-384/P-521 signing path.
+- ML-DSA-44/65/87 key generation and signing.
+- Composite ECDSA P-256/P-384/P-521 signing.
+- Standalone ECDSA P-521 keys (`ecdsa-sha2-nistp521`) for transition-period
+  compatibility with stock OpenSSH and GitHub. This mode is classical-only.
 - OpenSSH composite message construction (`m'`).
 - OpenSSH public-key and signature encodings.
-- Key import.
 - Generic multi-slot key records.
-- SSH agent and CLI.
-- OpenSSH interop tests.
+- SSH agent and bring-up CLI.
+
+Still missing:
+
+- Key import through `ssh-add` (M3).
+- OpenSSH certificates and broader interop coverage (M4).
 
 ### 3.3 OpenSSH upstream
 
@@ -136,12 +141,20 @@ sign under an arbitrary label for an existing key.
 
 A key is described by:
 
-- `mldsa_level`: 44, 65, or 87.
-- `classical`: Ed25519, Ed448, ECDSA P-256, ECDSA P-384, or ECDSA P-521.
-- `label`: the ASCII composite label.
+- `mode`: SSH composite (1) or standalone ECDSA (2). The OpenPGP suites keep
+  their own path.
+- `mldsa_level`: 44, 65, or 87 for composite keys; 0 for standalone keys.
+- `classical`: Ed25519, Ed448, ECDSA P-256, ECDSA P-384, or ECDSA P-521 for
+  composite keys. Standalone mode currently accepts only ECDSA P-521.
+- `label`: the ASCII composite label, or `ecdsa-sha2-nistp521` for standalone
+  keys.
 - `flags`: bit 0 = require button approval (default on).
 - `comment`: a user-facing label/comment.
-- `mode`: SSH composite. (The OpenPGP suites keep their own path.)
+
+Standalone ECDSA is intentionally limited to `ecdsa-sha2-nistp521`. It is a
+transitional classical key type: stock OpenSSH and GitHub accept it today,
+while composite ML-DSA SSH support is still rolling out. It is not a
+post-quantum algorithm.
 
 The card stores the label with the key. On sign it builds `m'` using that
 label, so a future OpenSSH composite algorithm with the same component
@@ -165,6 +178,10 @@ m' = "CompositeAlgorithmSignatures2025"
 - SSH uses an empty composite context. Do not put the label in the `len(ctx)`
   field; the label is the ML-DSA context, not the composite context.
 
+Standalone ECDSA P-521 does not use `m'`. The host sends
+`SHA-512(data)` and the card signs that digest directly with ECDSA, matching
+RFC 5656 / the standard SSH `ecdsa-sha2-nistp521` signature semantics.
+
 ### 5.3 Public keys and signatures
 
 `ssh-mldsa44-ed25519`:
@@ -187,8 +204,20 @@ signature = string("ssh-mldsa87-p384")
           || string( mldsa_sig[4627] || mpint(r) || mpint(s) )
 ```
 
-Certificate variants use the same operations and signature encodings with the
-`-cert` key type name.
+`ecdsa-sha2-nistp521` (standalone, no ML-DSA):
+
+```text
+public  = string("ecdsa-sha2-nistp521")
+        || string("nistp521")
+        || string(Q_uncompressed[133])
+
+signature = string("ecdsa-sha2-nistp521")
+          || string( mpint(r) || mpint(s) )
+```
+
+The standalone wire format is the standard RFC 5656 ECDSA format. Certificate
+variants use the same operations and signature encodings with the `-cert` key
+type name.
 
 ## 6. Card firmware design
 
@@ -201,13 +230,13 @@ Private blob (protected):
 ```c
 struct pqc_private_record {
     uint8_t version;          /* 1 */
-    uint8_t mode;             /* 1 = SSH composite */
-    uint8_t mldsa_level;      /* 44, 65, 87 */
+    uint8_t mode;             /* 1 = SSH composite, 2 = standalone ECDSA */
+    uint8_t mldsa_level;      /* 44, 65, 87; 0 = no ML-DSA */
     uint8_t classical;        /* 1=Ed25519, 2=Ed448, 3=P256, 4=P384, 5=P521 */
     uint8_t flags;            /* bit 0 = require button */
     uint8_t label_len;
     uint8_t label[64];
-    uint8_t mldsa_seed[32];
+    uint8_t mldsa_seed[32];   /* unused (zero) in standalone mode */
     uint8_t classical_priv_len;
     uint8_t classical_priv[66]; /* seed or scalar, left-padded */
 };
@@ -218,20 +247,24 @@ Public blob (readable without PIN):
 ```c
 struct pqc_public_record {
     uint8_t version;
-    uint8_t mode;
-    uint8_t mldsa_level;
+    uint8_t mode;             /* 1 = SSH composite, 2 = standalone ECDSA */
+    uint8_t mldsa_level;      /* 0 in standalone mode */
     uint8_t classical;
     uint8_t flags;
     uint8_t label_len;
     uint8_t label[64];
     uint8_t comment_len;
     uint8_t comment[128];
-    uint16_t mldsa_pk_len;
+    uint16_t mldsa_pk_len;    /* 0 in standalone mode */
     uint8_t mldsa_pk[2592];
     uint16_t classical_pk_len;
     uint8_t classical_pk[133];  /* raw Ed key or uncompressed EC point */
 };
 ```
+
+For standalone ECDSA P-521, `mode = 2`, `mldsa_level = 0`,
+`label = "ecdsa-sha2-nistp521"`, `mldsa_pk_len = 0`, and
+`classical_pk` is the 133-byte uncompressed P-521 point.
 
 The public blob is the source for `LIST` and `GET_PUBLIC`; the private blob is
 read only for `SIGN` (and only after PW1). The card derives the public key from
@@ -278,7 +311,7 @@ mldsa_level(1) || classical(1) || flags(1)
 || comment_len(1) || comment
 ```
 
-`PQC_KEY` import input:
+`PQC_KEY` import input (composite):
 
 ```text
 mldsa_level(1) || classical(1) || flags(1)
@@ -288,9 +321,17 @@ mldsa_level(1) || classical(1) || flags(1)
 || classical_priv_len(1) || classical_priv
 ```
 
-Import carries only private material; the card derives both public keys.
-Both SSH algorithms fit in a short APDU (about 109 and 125 bytes), so import
-does not need extended APDUs.
+`PQC_KEY` import input (standalone ECDSA, no ML-DSA seed):
+
+```text
+mldsa_level = 0 || classical(1) || flags(1)
+|| label_len(1) || label
+|| comment_len(1) || comment
+|| classical_priv_len(1) || classical_priv
+```
+
+Import carries only private material; the card derives both public keys. All
+supported forms fit in a short APDU, so import does not need extended APDUs.
 
 `PQC_KEY` get-public response:
 
@@ -303,17 +344,19 @@ mldsa_pk_len(2) || mldsa_pk
 
 1. Requires `has_pw1`.
 2. Loads the private record for the slot.
-3. Checks `mode == SSH_COMPOSITE`.
-4. Builds `m'` from the stored label and the 64-byte digest.
-5. Signs with ML-DSA using `ctx = label`.
-6. Signs with the classical algorithm over `m'`.
-7. Waits up to 30 seconds (or the configured button timeout) if `flags & 1`.
+3. Checks `mode` is `SSH_COMPOSITE` or standalone ECDSA.
+4. Waits up to 30 seconds (or the configured button timeout) if `flags & 1`.
    A timeout returns `0x6600`, distinguishable from a PIN error.
-8. Increments the OpenPGP signature counter.
-9. Returns `mldsa_sig || classical_sig` in SSH order.
+5. Composite mode: builds `m'` from the stored label and the 64-byte digest,
+   signs with ML-DSA using `ctx = label`, then signs with the classical
+   algorithm over `m'`. Returns `mldsa_sig || classical_sig` in SSH order.
+6. Standalone ECDSA mode: signs the 64-byte SHA-512 digest directly with
+   ECDSA P-521. Returns only `classical_sig`.
+7. Increments the OpenPGP signature counter.
 
 For ECDSA, return fixed-width `r || s` (one curve-size integer each), not DER.
 The agent converts to SSH `mpint`. For Ed25519/Ed448, return the raw signature.
+Standalone P-521 signatures are 132 bytes (`r[66] || s[66]`).
 
 Generate/import/delete require `has_pw3`.
 
@@ -322,7 +365,9 @@ Generate/import/delete require `has_pw3`.
 Generate:
 
 - Validate the descriptor.
-- Draw the ML-DSA seed and the classical private key from `esp_fill_random`.
+- Composite mode: draw the ML-DSA seed and the classical private key from
+  `esp_fill_random`.
+- Standalone mode: draw only the P-521 private scalar; the ML-DSA seed is zero.
 - Derive the public components.
 - Build the public/private records.
 - Store with `openpgp_key_container_store(fid, private, public, true)`.
@@ -331,6 +376,8 @@ Generate:
 Import:
 
 - Validate the descriptor and lengths.
+- Composite mode: read the 32-byte ML-DSA seed followed by the classical key.
+- Standalone mode: read only the classical private key.
 - Derive the public components from the supplied private material.
 - Build the public record from the derived public keys instead of trusting a
   host-supplied copy.
@@ -562,6 +609,9 @@ blob.
   or `ssh-add -L`.
 - `ssh-keygen -Y sign` and `ssh-keygen -Y verify` are the standard file-signing
   interface.
+- `ecdsa-sha2-nistp521` uses the stock SSH codepath and works with stock
+  OpenSSH and GitHub. It is a transitional classical key, not PQC; prefer a
+  composite key when the server supports one.
 - Certificate variants use the same agent signing path. If the card key is a
   CA, `ssh-keygen -s` can use it through the agent; support this after basic
   user auth works.
@@ -583,6 +633,9 @@ blob.
 - PINs are cached in memory only and cleared on lock/exit.
 - Zeroize seeds, private keys, and intermediate ML-DSA secret material after
   use. Reuse `mbedtls_platform_zeroize`.
+- Standalone `ecdsa-sha2-nistp521` is classical-only and is intentionally
+  offered as a transition bridge, not as PQC. Document it as such and migrate
+  to a composite key when the server environment supports one.
 - Do not add a private-key export command in this phase.
 - Keep the existing no-auto-eFuse / no-secure-boot policy.
 
@@ -590,16 +643,22 @@ blob.
 
 ### Unit / vectors
 
-- `m'` construction for both labels against the draft/OpenSSH test vectors.
-- SSH public key encoding and signature encoding for both types.
-- `mpint` encoding, especially leading zero handling for P-384 `r`/`s`.
+- `m'` construction for both composite labels against the draft/OpenSSH test
+  vectors.
+- SSH public key encoding and signature encoding for both composite types.
+- Standalone `ecdsa-sha2-nistp521` public-key and signature encoding, including
+  the standard `string(name) || string(curve) || string(Q)` layout.
+- `mpint` encoding, especially leading zero handling for P-384/P-521 `r`/`s`.
 - ML-DSA context handling: sign with `ctx=label`, verify with `ctx=label`.
 - Ed25519/Ed448 pure signing over `m'`.
 - ECDSA hash selection per curve.
+- Standalone P-521 signs the SHA-512 digest directly (no `m'`, no ML-DSA).
 
 ### Card tests
 
-- Generate, list, get public, sign, verify.
+- Generate, list, get public, sign, verify for composite and standalone keys.
+- Standalone P-521 key appears as `ecdsa-sha2-nistp521` in `ssh-add -L` and can
+  authenticate to a stock OpenSSH server or GitHub.
 - Import an externally generated key; verify the public key matches.
 - Reject mismatched public/private import.
 - Reject unsupported levels/curves/labels.
@@ -615,6 +674,7 @@ blob.
 - `ssh-add -d` hides without deleting; `pqcard delete` erases.
 - Local `sshd` with `PubkeyAcceptedAlgorithms` accepts
   `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
+- Stock OpenSSH/GitHub accepts the standalone `ecdsa-sha2-nistp521` key.
 - `ssh-keygen -Y sign` / `-Y verify`.
 - Agent restart, card unplug/replug, reader selection.
 - Negative: no card, wrong PIN, unsupported algorithm, stale cache.
@@ -623,6 +683,7 @@ blob.
 
 1. **Firmware M1**: generic key record, ML-DSA-44, ECDSA P-256/384/521,
    `PQC_STATUS`/`LIST`/`KEY`/`SIGN`, host test tool signs and verifies.
+   Transitional standalone `ecdsa-sha2-nistp521` keys are also supported.
 2. **Agent M2**: SSH agent socket, identities, sign request; `ssh` user auth
    with one generated key.
 3. **Import M3**: `ADD_IDENTITY`, multi-slot, `pqcard` CLI, delete/lock.

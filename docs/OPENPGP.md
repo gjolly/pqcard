@@ -116,12 +116,13 @@ The host uses short APDUs and GET RESPONSE to collect the large replies.
 
 ## PQCARD SSH key slots (firmware M1)
 
-The same firmware also exposes the experimental SSH-composite key store described in `SPEC-PQCARD.md`. It is independent of OpenPGP suites 30/31 and does not implement an SSH agent yet.
+The same firmware also exposes the SSH-composite and standalone ECDSA key store described in `SPEC-PQCARD.md`. It is independent of OpenPGP suites 30/31 and is used by the `pqcard-agent` SSH agent.
 
 - Eight slots use FIDs `0x1020`–`0x1027`.
-- Levels 44, 65, and 87 are compiled in; classical Ed25519, Ed448, ECDSA P-256, P-384, and P-521 are accepted.
-- The card builds `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)` from the label stored with the key.
+- Levels 44, 65, and 87 are compiled in; classical Ed25519, Ed448, ECDSA P-256, P-384, and P-521 are accepted for composite keys.
+- Composite keys use `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)` built from the label stored with the key.
 - ML-DSA signs `m'` with `ctx = label`. EdDSA signs `m'` directly. ECDSA hashes `m'` with SHA-256/384/512 for P-256/384/521 and returns fixed-width `r || s`.
+- Slots can also hold a standalone `ecdsa-sha2-nistp521` key (`mode=2`, `level=0`). This is a classical-only transition key for stock OpenSSH and GitHub; it is not post-quantum. It signs the SHA-512 digest directly with ECDSA P-521 and returns fixed-width `r || s`.
 - Generate/import/delete require PW3. Sign requires PW1. Per-key button approval defaults on; signing waits up to 30 seconds for BOOT and returns `6600` on timeout.
 - `PQC_SIGN` increments the OpenPGP signature counter and blinks the green LED after a successful private-key use, matching the OpenPGP path.
 - Import accepts only private material. The card derives both public keys and returns them, so the host can compare the result with the expected public key.
@@ -136,7 +137,7 @@ The same firmware also exposes the experimental SSH-composite key store describe
 | `72 04 slot` | – | public components |
 | `73 9E slot` | 64-byte SHA-512 digest | ML-DSA signature followed by classical signature |
 
-The import payload is `descriptor || mldsa_seed(32) || classical_priv_len(1) || classical_priv`, under 255 bytes for both SSH algorithms, so short APDUs suffice.
+The composite import payload is `descriptor || mldsa_seed(32) || classical_priv_len(1) || classical_priv`. The standalone P-521 import payload omits the ML-DSA seed: `descriptor || classical_priv_len(1) || classical_priv`. Both fit in short APDUs.
 
 The host-side encoders and tests for `m'`, SSH public keys, mpint handling, and signature blobs do not need a card:
 

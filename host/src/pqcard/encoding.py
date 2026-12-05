@@ -46,6 +46,21 @@ ALGORITHMS = {
         public_key_size=97,
         signature_size=96,
     ),
+    # Transitional classical-only key.  This is a standard SSH key type that
+    # GitHub accepts today; it is not a post-quantum composite key.
+    "ecdsa-sha2-nistp521": Algorithm(
+        name="ecdsa-sha2-nistp521",
+        level=0,
+        classical="p521",
+        label=b"ecdsa-sha2-nistp521",
+        public_key_size=133,
+        signature_size=132,
+    ),
+}
+CLASSICAL_SSH_CURVES = {
+    "p256": b"nistp256",
+    "p384": b"nistp384",
+    "p521": b"nistp521",
 }
 
 CLASSICAL_IDS = {
@@ -130,17 +145,26 @@ def _algorithm(algorithm: str | Algorithm) -> Algorithm:
 
 def encode_public_key(algorithm: str | Algorithm, mldsa_public: bytes,
                       classical_public: bytes) -> bytes:
-    """Encode the SSH public-key blob for a supported composite algorithm."""
+    """Encode the SSH public-key blob for a supported algorithm."""
     alg = _algorithm(algorithm)
     mldsa_public = bytes(mldsa_public)
     classical_public = bytes(classical_public)
-    if len(mldsa_public) != MLDSA_PUBLIC_SIZES[alg.level]:
-        raise ValueError(f"ML-DSA-{alg.level} public key must be {MLDSA_PUBLIC_SIZES[alg.level]} bytes")
     if len(classical_public) != CLASSICAL_PUBLIC_SIZES[alg.classical]:
         raise ValueError(f"{alg.classical} public key must be {CLASSICAL_PUBLIC_SIZES[alg.classical]} bytes")
     if len(classical_public) != alg.public_key_size:
         raise ValueError("algorithm/classical public-key size mismatch")
 
+    if alg.level == 0:
+        if mldsa_public:
+            raise ValueError("standalone ECDSA has no ML-DSA public key")
+        return (
+            ssh_string(alg.name)
+            + ssh_string(CLASSICAL_SSH_CURVES[alg.classical])
+            + ssh_string(classical_public)
+        )
+
+    if len(mldsa_public) != MLDSA_PUBLIC_SIZES[alg.level]:
+        raise ValueError(f"ML-DSA-{alg.level} public key must be {MLDSA_PUBLIC_SIZES[alg.level]} bytes")
     if alg.classical == "ed25519":
         inner = mldsa_public + classical_public
     else:
@@ -151,12 +175,10 @@ def encode_public_key(algorithm: str | Algorithm, mldsa_public: bytes,
 
 def encode_signature(algorithm: str | Algorithm, mldsa_signature: bytes,
                      classical_signature: bytes) -> bytes:
-    """Encode the SSH signature blob: ML-DSA first, then the classical part."""
+    """Encode the SSH signature blob, ML-DSA first for composite keys."""
     alg = _algorithm(algorithm)
     mldsa_signature = bytes(mldsa_signature)
     classical_signature = bytes(classical_signature)
-    if len(mldsa_signature) != MLDSA_SIGNATURE_SIZES[alg.level]:
-        raise ValueError(f"ML-DSA-{alg.level} signature must be {MLDSA_SIGNATURE_SIZES[alg.level]} bytes")
     if len(classical_signature) != CLASSICAL_SIGNATURE_SIZES[alg.classical]:
         raise ValueError(f"{alg.classical} signature must be {CLASSICAL_SIGNATURE_SIZES[alg.classical]} bytes")
 
@@ -169,6 +191,14 @@ def encode_signature(algorithm: str | Algorithm, mldsa_signature: bytes,
         classical = ssh_mpint(r) + ssh_mpint(s)
     else:
         classical = classical_signature
+
+    if alg.level == 0:
+        if mldsa_signature:
+            raise ValueError("standalone ECDSA has no ML-DSA signature")
+        return ssh_string(alg.name) + ssh_string(classical)
+
+    if len(mldsa_signature) != MLDSA_SIGNATURE_SIZES[alg.level]:
+        raise ValueError(f"ML-DSA-{alg.level} signature must be {MLDSA_SIGNATURE_SIZES[alg.level]} bytes")
     return ssh_string(alg.name) + ssh_string(mldsa_signature + classical)
 
 

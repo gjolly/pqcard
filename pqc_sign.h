@@ -14,6 +14,11 @@
 
 #define PQC_RECORD_VERSION 1u
 #define PQC_MODE_SSH_COMPOSITE 1u
+#define PQC_MODE_SSH_ECDSA 2u
+
+/* A standalone classical key has no ML-DSA component. */
+#define PQC_LEVEL_STANDALONE 0u
+#define PQC_STANDALONE_P521_LABEL "ecdsa-sha2-nistp521"
 
 #define PQC_FLAG_REQUIRE_BUTTON 0x01u
 

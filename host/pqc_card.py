@@ -11,23 +11,21 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import contextmanager
 import getpass
 import hashlib
 import sys
 from pathlib import Path
 
 import pqc_encoding as pqc
+from pqc_transport import (
+    CardStatus,
+    apdu,
+    open_card,
+    parse_list_records,
+    parse_public_response,
+)
 
-AID = bytes.fromhex("d27600012401")
-
-CLASSICAL_IDS = {
-    "ed25519": 1,
-    "ed448": 2,
-    "p256": 3,
-    "p384": 4,
-    "p521": 5,
-}
+CLASSICAL_IDS = pqc.CLASSICAL_IDS
 
 PQC_INS_STATUS = 0x70
 PQC_INS_LIST = 0x71
@@ -39,76 +37,12 @@ PQC_KEY_DELETE = 0x03
 PQC_KEY_GET_PUBLIC = 0x04
 
 
-class CardStatus(Exception):
-    def __init__(self, status):
-        super().__init__(f"Card returned {status:04X}")
-        self.status = status
-
-
-def apdu(connection, ins, p1, p2, data=b"", response_size=0):
-    command = [0, ins, p1, p2]
-    if data:
-        if len(data) > 255:
-            raise ValueError("this bring-up tool only sends short APDUs")
-        command += [len(data), *data]
-    if response_size:
-        command.append(min(response_size, 256) % 256)
-    output = bytearray()
-    while True:
-        response, sw1, sw2 = connection.transmit(command)
-        output.extend(response)
-        if len(output) > response_size:
-            raise ValueError("unexpected APDU response length")
-        if (sw1, sw2) == (0x90, 0):
-            return bytes(output)
-        if sw1 != 0x61:
-            raise CardStatus(sw1 << 8 | sw2)
-        remaining = response_size - len(output)
-        if remaining <= 0 or not response:
-            raise ValueError("invalid APDU continuation")
-        command = [0, 0xC0, 0, 0, min(remaining, sw2 or 256) % 256]
-
-
 def verify_pin(connection, reference):
     label = "Admin PIN" if reference == 0x83 else "Signing PIN"
     pin = getpass.getpass(f"{label}: ").encode("utf-8")
     if not pin or len(pin) > 64:
         raise ValueError("PIN must contain 1–64 bytes")
     apdu(connection, 0x20, 0, reference, pin)
-
-
-@contextmanager
-def open_card(reader_name):
-    from smartcard.System import readers
-    from smartcard.scard import SCARD_SHARE_EXCLUSIVE
-
-    available = readers()
-    selected = [reader for reader in available if reader_name is None or str(reader) == reader_name]
-    if len(selected) != 1:
-        names = ", ".join(map(str, available)) or "(none)"
-        raise ValueError(f"Select exactly one reader with --reader. Readers: {names}")
-    connection = selected[0].createConnection()
-    connection.connect(mode=SCARD_SHARE_EXCLUSIVE)
-    try:
-        apdu(connection, 0xA4, 4, 0, AID, response_size=256)
-        yield connection
-    finally:
-        connection.disconnect()
-
-
-def parse_public_response(data):
-    if len(data) < 4:
-        raise ValueError("truncated public response")
-    ml_len = int.from_bytes(data[:2], "big")
-    ml = data[2:2 + ml_len]
-    offset = 2 + ml_len
-    if len(data) < offset + 2:
-        raise ValueError("truncated classical public length")
-    classical_len = int.from_bytes(data[offset:offset + 2], "big")
-    classical = data[offset + 2:offset + 2 + classical_len]
-    if len(classical) != classical_len or offset + 2 + classical_len != len(data):
-        raise ValueError("invalid public response")
-    return ml, classical
 
 
 def public_key_line(algorithm, public_response, comment=""):
@@ -138,35 +72,6 @@ def print_status(data):
         raise ValueError("invalid PQC_STATUS response")
     print(f"version={data[0]} slots={data[1]} pw1_retries={data[2]} pw3_retries={data[3]}")
     print("levels=" + ",".join(str(level) for level in data[5:5 + data[4]]))
-
-
-def parse_list_records(data):
-    records = []
-    offset = 0
-    while offset < len(data):
-        if len(data) - offset < 5:
-            raise ValueError("truncated PQC_LIST record")
-        slot, level, classical, flags, label_len = data[offset:offset + 5]
-        offset += 5
-        if len(data) - offset < label_len + 1:
-            raise ValueError("truncated PQC_LIST label")
-        label = data[offset:offset + label_len]
-        offset += label_len
-        comment_len = data[offset]
-        offset += 1
-        if len(data) - offset < comment_len:
-            raise ValueError("truncated PQC_LIST comment")
-        comment = data[offset:offset + comment_len]
-        offset += comment_len
-        records.append({
-            "slot": slot,
-            "level": level,
-            "classical": classical,
-            "flags": flags,
-            "label": label.decode("ascii"),
-            "comment": comment.decode("utf-8", "replace"),
-        })
-    return records
 
 
 def print_list(data):

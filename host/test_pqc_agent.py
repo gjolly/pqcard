@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Unit tests for pqcard-agent, without PC/SC hardware."""
+
+from __future__ import annotations
+
+import hashlib
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import pqc_encoding as pqc
+import pqcard_agent as agent
+from pqc_transport import CardUnavailable
+
+
+# A valid uncompressed P-384 point.  ssh-add validates EC points while Ed25519
+# accepts arbitrary 32-byte public keys, so use a real point for the P-384 test
+# key to keep the integration test representative.
+P384_PUBLIC = bytes.fromhex(
+    "04a698b4b1e18749926bfae69047d6712f24c83211004320555b80a402c45c4995"
+    "480d359c4ec72cab4739ee54fa338a3094e9c5eb5ae2f168f011debd3205af6f"
+    "e8f56ecbe01955d18d08751056f9ae2caaf6ffe8f2286f094c12aa5f8320a3ed"
+)
+
+
+def make_agent_key(name="ssh-mldsa44-ed25519", slot=0, comment=b"test key",
+                   flags=agent.PQC_FLAG_REQUIRE_BUTTON):
+    algorithm = pqc.ALGORITHMS[name]
+    mldsa_public = bytes((index * 7) & 0xFF
+                         for index in range(pqc.MLDSA_PUBLIC_SIZES[algorithm.level]))
+    size = pqc.CLASSICAL_PUBLIC_SIZES[algorithm.classical]
+    if algorithm.classical == "p384":
+        classical_public = P384_PUBLIC
+    else:
+        classical_public = bytes((index * 3) & 0xFF for index in range(size))
+        if algorithm.classical.startswith("p"):
+            classical_public = b"\x04" + classical_public[1:]
+    key_blob = pqc.encode_public_key(algorithm, mldsa_public, classical_public)
+    return agent.AgentKey(slot, algorithm, key_blob, comment, flags)
+
+
+def fake_signature(algorithm):
+    mldsa = b"\xA1" * pqc.MLDSA_SIGNATURE_SIZES[algorithm.level]
+    classical = b"\xB2" * pqc.CLASSICAL_SIGNATURE_SIZES[algorithm.classical]
+    return pqc.encode_signature(algorithm, mldsa, classical)
+
+
+class FakeBackend:
+    def __init__(self, keys):
+        self.keys = list(keys)
+        self.available = True
+        self.signed = []
+        self.clear_count = 0
+        self.error = None
+
+    def identities(self):
+        if not self.available:
+            raise CardUnavailable("card removed")
+        return list(self.keys)
+
+    def sign(self, key, data):
+        if not self.available:
+            raise CardUnavailable("card removed")
+        if self.error is not None:
+            raise self.error
+        self.signed.append((key, data))
+        return fake_signature(key.algorithm)
+
+    def clear_pins(self):
+        self.clear_count += 1
+
+
+def parse_identities(response):
+    assert response[0] == agent.SSH2_AGENT_IDENTITIES_ANSWER
+    count = int.from_bytes(response[1:5], "big")
+    offset = 5
+    identities = []
+    for _ in range(count):
+        key_blob, offset = agent.read_string(response, offset)
+        comment, offset = agent.read_string(response, offset)
+        identities.append((key_blob, comment))
+    assert offset == len(response)
+    return identities
+
+
+def sign_request(key_blob, data, flags=0):
+    return (
+        bytes([agent.SSH_AGENTC_SIGN_REQUEST])
+        + pqc.ssh_string(key_blob)
+        + pqc.ssh_string(data)
+        + flags.to_bytes(4, "big")
+    )
+
+
+class AgentProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.key = make_agent_key()
+        self.backend = FakeBackend([self.key])
+        self.agent = agent.Agent(self.backend)
+
+    def test_request_identities(self):
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+        self.assertEqual(parse_identities(response), [(self.key.key_blob, b"test key")])
+
+    def test_identities_empty_when_card_is_missing(self):
+        self.backend.available = False
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+        self.assertEqual(parse_identities(response), [])
+
+    def test_identities_recover_after_reconnect(self):
+        self.backend.available = False
+        self.assertEqual(
+            parse_identities(
+                self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+            ),
+            [],
+        )
+        self.backend.available = True
+        self.assertEqual(
+            parse_identities(
+                self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+            ),
+            [(self.key.key_blob, b"test key")],
+        )
+
+    def test_sign_request(self):
+        response = self.agent.handle(sign_request(self.key.key_blob, b"hello"))
+        self.assertEqual(response[0], agent.SSH2_AGENT_SIGN_RESPONSE)
+        signature, offset = agent.read_string(response, 1)
+        self.assertEqual(offset, len(response))
+        self.assertEqual(signature, fake_signature(self.key.algorithm))
+        self.assertEqual(self.backend.signed, [(self.key, b"hello")])
+
+    def test_sign_request_without_flags(self):
+        payload = (
+            bytes([agent.SSH_AGENTC_SIGN_REQUEST])
+            + pqc.ssh_string(self.key.key_blob)
+            + pqc.ssh_string(b"hello")
+        )
+        self.assertEqual(
+            self.agent.handle(payload)[0], agent.SSH2_AGENT_SIGN_RESPONSE
+        )
+
+    def test_sign_unknown_key_fails(self):
+        response = self.agent.handle(sign_request(b"unknown", b"hello"))
+        self.assertEqual(response, bytes([agent.SSH2_AGENT_FAILURE]))
+        self.assertEqual(self.backend.signed, [])
+
+    def test_malformed_requests_fail(self):
+        self.assertEqual(
+            self.agent.handle(bytes([agent.SSH_AGENTC_SIGN_REQUEST])),
+            bytes([agent.SSH2_AGENT_FAILURE]),
+        )
+        self.assertEqual(self.agent.handle(b""), bytes([agent.SSH2_AGENT_FAILURE]))
+        self.assertEqual(
+            self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES, 0])),
+            bytes([agent.SSH2_AGENT_FAILURE]),
+        )
+
+    def test_lock_blocks_signing_and_clears_pins(self):
+        lock = (
+            bytes([agent.SSH_AGENTC_LOCK])
+            + pqc.ssh_string(b"agent passphrase")
+        )
+        self.assertEqual(self.agent.handle(lock), bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(self.backend.clear_count, 1)
+        self.assertEqual(
+            self.agent.handle(sign_request(self.key.key_blob, b"hello")),
+            bytes([agent.SSH2_AGENT_FAILURE]),
+        )
+        wrong = (
+            bytes([agent.SSH_AGENTC_UNLOCK])
+            + pqc.ssh_string(b"wrong passphrase")
+        )
+        self.assertEqual(self.agent.handle(wrong), bytes([agent.SSH2_AGENT_FAILURE]))
+        right = (
+            bytes([agent.SSH_AGENTC_UNLOCK])
+            + pqc.ssh_string(b"agent passphrase")
+        )
+        self.assertEqual(self.agent.handle(right), bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(
+            self.agent.handle(sign_request(self.key.key_blob, b"hello"))[0],
+            agent.SSH2_AGENT_SIGN_RESPONSE,
+        )
+
+    def test_double_lock_and_unlocked_unlock_fail(self):
+        lock = bytes([agent.SSH_AGENTC_LOCK]) + pqc.ssh_string(b"x")
+        unlock = bytes([agent.SSH_AGENTC_UNLOCK]) + pqc.ssh_string(b"x")
+        self.assertEqual(self.agent.handle(unlock), bytes([agent.SSH2_AGENT_FAILURE]))
+        self.assertEqual(self.agent.handle(lock), bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(self.agent.handle(lock), bytes([agent.SSH2_AGENT_FAILURE]))
+
+    def test_remove_identity_is_session_only(self):
+        remove = (
+            bytes([agent.SSH_AGENTC_REMOVE_IDENTITY])
+            + pqc.ssh_string(self.key.key_blob)
+        )
+        self.assertEqual(self.agent.handle(remove), bytes([agent.SSH2_AGENT_SUCCESS]))
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+        self.assertEqual(parse_identities(response), [])
+        self.assertEqual(
+            self.agent.handle(sign_request(self.key.key_blob, b"hello")),
+            bytes([agent.SSH2_AGENT_FAILURE]),
+        )
+        # The card still has the key; a restart of the agent would show it again.
+        self.assertEqual(len(self.backend.keys), 1)
+
+    def test_remove_all_identities(self):
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_REMOVE_ALL_IDENTITIES]))
+        self.assertEqual(response, bytes([agent.SSH2_AGENT_SUCCESS]))
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+        self.assertEqual(parse_identities(response), [])
+
+    def test_add_identity_is_rejected_until_m3(self):
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_ADD_IDENTITY]))
+        self.assertEqual(response, bytes([agent.SSH2_AGENT_FAILURE]))
+
+    def test_extension_failure(self):
+        response = self.agent.handle(bytes([agent.SSH_AGENTC_EXTENSION]))
+        self.assertEqual(response, bytes([agent.SSH_AGENT_EXTENSION_FAILURE]))
+
+    def test_key_created_after_start_is_discovered(self):
+        new_key = make_agent_key(name="ssh-mldsa87-p384", slot=1)
+        self.backend.keys.append(new_key)
+        response = self.agent.handle(sign_request(new_key.key_blob, b"hello"))
+        self.assertEqual(response[0], agent.SSH2_AGENT_SIGN_RESPONSE)
+
+
+class FakeConnection:
+    """Minimal PC/SC connection that answers the M1 vendor APDUs."""
+
+    def __init__(self, list_data=b"", public_data=b"", pin=b"123456",
+                 signature=b"", verify_status=0x9000,
+                 sign_statuses=(0x9000,), fail_on_transmit=False):
+        self.list_data = list_data
+        self.public_data = public_data
+        self.pin = pin
+        self.signature = signature
+        self.verify_status = verify_status
+        self.sign_statuses = list(sign_statuses)
+        self.fail_on_transmit = fail_on_transmit
+        self.verify_count = 0
+        self.sign_digests = []
+        self.get_public_count = 0
+        self.disconnected = False
+
+    def transmit(self, command):
+        if self.fail_on_transmit:
+            raise RuntimeError("card removed")
+        if command[0] == 0xA4:
+            return [], 0x90, 0
+        instruction = command[1]
+        if instruction == agent.PQC_INS_LIST:
+            return list(self.list_data), 0x90, 0
+        if instruction == agent.PQC_INS_KEY:
+            self.get_public_count += 1
+            return list(self.public_data), 0x90, 0
+        if instruction == agent.PQC_INS_VERIFY:
+            self.verify_count += 1
+            if self.verify_status != 0x9000:
+                return [], self.verify_status >> 8, self.verify_status & 0xFF
+            length = command[4]
+            supplied = bytes(command[5:5 + length])
+            if supplied != self.pin:
+                return [], 0x63, 0xC2
+            return [], 0x90, 0
+        if instruction == agent.PQC_INS_SIGN:
+            length = command[4]
+            self.sign_digests.append(bytes(command[5:5 + length]))
+            status = self.sign_statuses.pop(0) if self.sign_statuses else 0x9000
+            if status != 0x9000:
+                return [], status >> 8, status & 0xFF
+            return list(self.signature), 0x90, 0
+        raise AssertionError(f"unexpected APDU {command!r}")
+
+    def disconnect(self):
+        self.disconnected = True
+
+
+def list_record(slot, level, classical, flags, label, comment):
+    return (
+        bytes([slot, level, classical, flags, len(label)])
+        + label
+        + bytes([len(comment)])
+        + comment
+    )
+
+
+def public_response(mldsa, classical):
+    return (
+        len(mldsa).to_bytes(2, "big") + mldsa
+        + len(classical).to_bytes(2, "big") + classical
+    )
+
+
+class CardBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.original_connect_card = agent.connect_card
+        self.algorithm = pqc.ALGORITHMS["ssh-mldsa44-ed25519"]
+        self.mldsa_public = b"\x11" * pqc.MLDSA_PUBLIC_SIZES[44]
+        self.classical_public = b"\x22" * 32
+        self.list_data = list_record(
+            0, 44, pqc.CLASSICAL_IDS["ed25519"], 1,
+            self.algorithm.label, b"card key",
+        )
+        self.public_data = public_response(self.mldsa_public, self.classical_public)
+        self.signature = (
+            b"\x33" * pqc.MLDSA_SIGNATURE_SIZES[44]
+            + b"\x44" * pqc.CLASSICAL_SIGNATURE_SIZES["ed25519"]
+        )
+
+    def tearDown(self):
+        agent.connect_card = self.original_connect_card
+
+    def backend(self, connection, prompter=None, notifier=None):
+        agent.connect_card = lambda reader: connection
+        session = agent.CardSession(reader=None)
+        return agent.PqcCardBackend(
+            prompter=prompter,
+            notifier=notifier or (lambda: None),
+            session=session,
+        )
+
+    def agent_key(self):
+        blob = pqc.encode_public_key(
+            self.algorithm, self.mldsa_public, self.classical_public
+        )
+        return agent.AgentKey(0, self.algorithm, blob, b"card key", 1)
+
+    def test_identities_builds_ssh_public_blob(self):
+        connection = FakeConnection(self.list_data, self.public_data)
+        backend = self.backend(connection)
+        keys = backend.identities()
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0].slot, 0)
+        self.assertEqual(keys[0].comment, b"card key")
+        self.assertEqual(
+            keys[0].key_blob,
+            pqc.encode_public_key(self.algorithm, self.mldsa_public, self.classical_public),
+        )
+
+    def test_unsupported_record_is_skipped(self):
+        record = list_record(0, 65, 1, 1, b"COMPSIG-MLDSA65-Ed25519-SHA512", b"x")
+        connection = FakeConnection(record, self.public_data)
+        backend = self.backend(connection)
+        self.assertEqual(backend.identities(), [])
+        self.assertEqual(connection.get_public_count, 0)
+
+    def test_mismatched_label_is_skipped(self):
+        record = list_record(
+            0, 44, pqc.CLASSICAL_IDS["ed25519"], 1,
+            b"COMPSIG-WRONG", b"x",
+        )
+        connection = FakeConnection(record, self.public_data)
+        backend = self.backend(connection)
+        self.assertEqual(backend.identities(), [])
+
+    def test_sign_sends_sha512_and_encodes_signature(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data, signature=self.signature
+        )
+        backend = self.backend(connection, prompter=lambda reference: b"123456")
+        key = self.agent_key()
+        blob = backend.sign(key, b"hello")
+        self.assertEqual(connection.sign_digests, [hashlib.sha512(b"hello").digest()])
+        expected = pqc.encode_signature(
+            self.algorithm,
+            self.signature[:pqc.MLDSA_SIGNATURE_SIZES[44]],
+            self.signature[pqc.MLDSA_SIGNATURE_SIZES[44]:],
+        )
+        self.assertEqual(blob, expected)
+
+    def test_pin_is_cached_and_verified_once(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data, signature=self.signature
+        )
+        prompts = []
+
+        def prompter(reference):
+            prompts.append(reference)
+            return b"123456"
+
+        backend = self.backend(connection, prompter=prompter)
+        key = self.agent_key()
+        backend.sign(key, b"one")
+        backend.sign(key, b"two")
+        self.assertEqual(connection.verify_count, 1)
+        self.assertEqual(prompts, [agent.PW1])
+
+    def test_clear_pins_forces_reverification(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data, signature=self.signature
+        )
+        prompts = []
+        backend = self.backend(
+            connection, prompter=lambda reference: prompts.append(reference) or b"123456"
+        )
+        key = self.agent_key()
+        backend.sign(key, b"one")
+        backend.clear_pins()
+        backend.sign(key, b"two")
+        self.assertEqual(connection.verify_count, 2)
+        self.assertEqual(prompts, [agent.PW1, agent.PW1])
+
+    def test_reverifies_after_card_reset(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data, signature=self.signature,
+            sign_statuses=(0x6982, 0x9000),
+        )
+        prompts = []
+        backend = self.backend(
+            connection, prompter=lambda reference: prompts.append(reference) or b"123456"
+        )
+        backend.sign(self.agent_key(), b"hello")
+        self.assertEqual(connection.verify_count, 2)
+        self.assertEqual(prompts, [agent.PW1])
+
+    def test_button_timeout_is_reported(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data,
+            sign_statuses=(0x6600,),
+        )
+        notifications = []
+        backend = self.backend(
+            connection,
+            prompter=lambda reference: b"123456",
+            notifier=lambda: notifications.append(True),
+        )
+        with self.assertRaises(agent.ButtonTimeout):
+            backend.sign(self.agent_key(), b"hello")
+        self.assertEqual(notifications, [True])
+
+    def test_no_button_flag_skips_notification(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data, signature=self.signature
+        )
+        notifications = []
+        backend = self.backend(
+            connection,
+            prompter=lambda reference: b"123456",
+            notifier=lambda: notifications.append(True),
+        )
+        key = agent.AgentKey(
+            self.agent_key().slot, self.algorithm, self.agent_key().key_blob,
+            b"card key", 0,
+        )
+        backend.sign(key, b"hello")
+        self.assertEqual(notifications, [])
+
+    def test_wrong_pin_reports_retries(self):
+        connection = FakeConnection(
+            self.list_data, self.public_data, verify_status=0x63C2,
+        )
+        backend = self.backend(connection, prompter=lambda reference: b"000000")
+        with self.assertRaises(agent.PinError) as raised:
+            backend.sign(self.agent_key(), b"hello")
+        self.assertIn("2 retries left", str(raised.exception))
+
+    def test_card_reconnect_after_removal(self):
+        missing = FakeConnection(fail_on_transmit=True)
+        working = FakeConnection(self.list_data, self.public_data)
+        connections = iter([missing, working])
+        agent.connect_card = lambda reader: next(connections)
+        session = agent.CardSession(reader=None)
+        backend = agent.PqcCardBackend(session=session)
+        with self.assertRaises(CardUnavailable):
+            backend.identities()
+        keys = backend.identities()
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(missing.disconnected)
+
+    def test_pin_cache_expiry(self):
+        cache = agent.PinCache(timeout=0)
+        cache.put(agent.PW1, b"123456")
+        self.assertIsNone(cache.get(agent.PW1))
+        cache = agent.PinCache(timeout=60)
+        cache.put(agent.PW1, b"123456")
+        self.assertEqual(cache.get(agent.PW1), b"123456")
+        cache.clear()
+        self.assertIsNone(cache.get(agent.PW1))
+
+    def test_pin_prompter_without_backend_fails(self):
+        original = agent._systemd_ask_password
+        agent._systemd_ask_password = lambda description: ("unavailable", None)
+        try:
+            prompter = agent.PinPrompter(
+                pinentry_program="/nonexistent", allow_terminal=False
+            )
+            with self.assertRaises(agent.PinError):
+                prompter(agent.PW1)
+        finally:
+            agent._systemd_ask_password = original
+
+    def test_pinentry_protocol_ignores_greeting(self):
+        script = """#!/usr/bin/env python3
+import sys
+print("OK Pleased to meet you", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if line.startswith("GETPIN"):
+        print("D 123456", flush=True)
+        print("OK", flush=True)
+        break
+    if line.startswith("OPTION") or line.startswith("SET"):
+        print("OK", flush=True)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "fake-pinentry"
+            path.write_text(script, encoding="utf-8")
+            path.chmod(0o755)
+            status, pin = agent._pinentry_prompt(
+                str(path), "test description", "PIN:"
+            )
+        self.assertEqual(status, "ok")
+        self.assertEqual(pin, b"123456")
+
+    def test_pinentry_cancellation(self):
+        script = """#!/usr/bin/env python3
+import sys
+print("OK Pleased to meet you", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if line.startswith("GETPIN"):
+        print("ERR 83886179 Operation cancelled", flush=True)
+        break
+    if line.startswith("OPTION") or line.startswith("SET"):
+        print("OK", flush=True)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "fake-pinentry"
+            path.write_text(script, encoding="utf-8")
+            path.chmod(0o755)
+            status, pin = agent._pinentry_prompt(
+                str(path), "test description", "PIN:"
+            )
+        self.assertEqual(status, "cancelled")
+        self.assertIsNone(pin)
+
+    def test_pin_prompter_rejects_short_pin(self):
+        self.assertEqual(
+            agent.PinPrompter._validate(agent.PW1, b"123456"), b"123456"
+        )
+        with self.assertRaises(agent.PinError):
+            agent.PinPrompter._validate(agent.PW1, b"12345")
+        with self.assertRaises(agent.PinError):
+            agent.PinPrompter._validate(agent.PW3, b"1234567")
+
+
+class StatusTests(unittest.TestCase):
+    def test_status_messages(self):
+        self.assertIn("2 retries", agent.describe_status(0x63C2))
+        self.assertIn("button", agent.describe_status(0x6600))
+        self.assertIn("locked", agent.describe_status(0x6983))
+        self.assertIn("no key", agent.describe_status(0x6A88))
+        self.assertIn("1234", agent.describe_status(0x1234))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

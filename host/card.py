@@ -2,7 +2,6 @@
 """Provision and use the Pico OpenPGP composite signing slots over PC/SC."""
 
 import argparse
-from contextlib import contextmanager
 import getpass
 import hashlib
 import secrets
@@ -10,20 +9,13 @@ import sys
 import time
 from pathlib import Path
 
+from pqc_transport import CardStatus, apdu, open_card
+
 SUITES = {
     # EdDSA public bytes, ML-DSA public bytes, EdDSA signature, ML-DSA signature
     30: (32, 1952, 64, 3309),
     31: (57, 2592, 114, 4627),
 }
-
-AID = bytes.fromhex("d27600012401")
-
-
-class CardStatus(Exception):
-    def __init__(self, status):
-        super().__init__(f"Card returned {status:04X}")
-        self.status = status
-
 
 def u32(value):
     return value.to_bytes(4, "big")
@@ -65,30 +57,6 @@ def make_signature(body, signature_type, chunks, signer):
     return packet(2, header + u32(0) + value[:2] + bytes([len(salt)]) + salt + signature)
 
 
-def apdu(connection, ins, p1, p2, data=b"", response_size=0):
-    command = [0, ins, p1, p2]
-    if data:
-        if len(data) > 255:
-            raise ValueError("Short APDU data is limited to 255 bytes")
-        command += [len(data), *data]
-    if response_size:
-        command.append(min(response_size, 256) % 256)
-    output = bytearray()
-    while True:
-        response, sw1, sw2 = connection.transmit(command)
-        output.extend(response)
-        if len(output) > response_size:
-            raise ValueError("Unexpected APDU response length")
-        if (sw1, sw2) == (0x90, 0):
-            return bytes(output)
-        if sw1 != 0x61:
-            raise CardStatus(sw1 << 8 | sw2)
-        remaining = response_size - len(output)
-        if remaining <= 0 or not response:
-            raise ValueError("Invalid APDU continuation")
-        command = [0, 0xC0, 0, 0, min(remaining, sw2 or 256) % 256]
-
-
 def verify_pin(connection, reference):
     kdf = apdu(connection, 0xCA, 0, 0xF9, response_size=128)
     if kdf not in (b"\x81\x01\x00", b"\xf9\x03\x81\x01\x00"):
@@ -114,25 +82,6 @@ def public_key(connection, algorithm, create=False):
             or body[6:10] != u32(key_size)):
         raise ValueError("Invalid v6 public key body from card")
     return body
-
-
-@contextmanager
-def open_card(reader_name):
-    from smartcard.System import readers
-    from smartcard.scard import SCARD_SHARE_EXCLUSIVE
-
-    available = readers()
-    selected = [reader for reader in available if reader_name is None or str(reader) == reader_name]
-    if len(selected) != 1:
-        names = ", ".join(map(str, available)) or "(none)"
-        raise ValueError(f"Select exactly one reader with --reader. Readers: {names}")
-    connection = selected[0].createConnection()
-    connection.connect(mode=SCARD_SHARE_EXCLUSIVE)
-    try:
-        apdu(connection, 0xA4, 4, 0, AID, response_size=256)
-        yield connection
-    finally:
-        connection.disconnect()
 
 
 def card_signer(connection, algorithm):

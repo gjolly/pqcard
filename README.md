@@ -24,16 +24,16 @@ board. It is now a secondary mode; see [`docs/OPENPGP.md`](docs/OPENPGP.md).
 | Milestone | State |
 | --- | --- |
 | M1 firmware: composite slots, keygen/import/sign | ✅ implemented and hardware-validated |
-| M2 SSH agent: `pqcard-agent`, `SSH_AUTH_SOCK` | ⬜ next ([#1](https://github.com/gjolly/esp32s2-security-module/issues/1)) |
+| M2 SSH agent: `pqcard-agent`, `SSH_AUTH_SOCK` | ✅ implemented and hardware-validated ([#1](https://github.com/gjolly/esp32s2-security-module/issues/1)) |
 | M3 key import + `pqcard` CLI | ⬜ planned ([#2](https://github.com/gjolly/esp32s2-security-module/issues/2)) |
 | M4 OpenSSH certificates, file signing, polish | ⬜ planned ([#3](https://github.com/gjolly/esp32s2-security-module/issues/3)) |
 | M5 PKCS#11 provider | ⬜ planned ([#4](https://github.com/gjolly/esp32s2-security-module/issues/4)) |
 
 The pinned roadmap is issue
 [#6](https://github.com/gjolly/esp32s2-security-module/issues/6). The detailed
-design and APDU contract are in [`SPEC-PQCARD.md`](SPEC-PQCARD.md); the M1
-hardware results are in
-[`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md).
+design and APDU contract are in [`SPEC-PQCARD.md`](SPEC-PQCARD.md); hardware
+results are in [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md) and
+[`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md).
 
 ## Architecture
 
@@ -134,6 +134,66 @@ python3 host/test_pqc_encoding.py
 This is a bring-up tool, not the final SSH agent. The agent in M2 takes over the
 `SSH_AUTH_SOCK` integration; import through `ssh-add` arrives in M3.
 
+## M2 SSH agent
+
+`pqcard-agent` owns the PC/SC reader and exposes the card's composite keys on
+the standard SSH agent socket. The default is
+`$XDG_RUNTIME_DIR/pqcard/agent.sock` with mode `0600`:
+
+```sh
+nix-shell
+python3 host/pqcard-agent --reader "your reader name"
+# or, from any terminal in the Nix shell:
+host/pqcard-agent
+
+export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pqcard/agent.sock"
+ssh-add -l
+ssh-add -L
+```
+
+The agent implements `SSH2_AGENTC_REQUEST_IDENTITIES` and
+`SSH2_AGENTC_SIGN_REQUEST`, plus lock/unlock, remove-identity, and remove-all.
+It enumerates the card with `PQC_LIST` + get-public and supports
+`ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
+
+On the first signature it asks for PW1. The PIN is cached in memory for
+`--pin-timeout` seconds (default 300) and cleared on lock or card reset. Use
+`pinentry` when installed; otherwise the agent falls back to
+`systemd-ask-password` and then a controlling-terminal prompt. Before a button
+wait it prints (or sends a desktop notification) `Press the BOOT button on the
+card`. A card-side timeout (`0x6600`) is reported as a button timeout, not a
+PIN error.
+
+```sh
+ssh-add -x   # lock the agent; signing is refused until unlocked
+ssh-add -X   # unlock with the agent passphrase
+ssh-add -D   # hide identities in this agent session only
+```
+
+`ssh-add -d`/`-D` never erase the card. Use `host/pqc_card.py delete --slot N`
+to erase a slot. Import through `ssh-add <private-key>` is M3 work; the agent
+currently rejects `ADD_IDENTITY` instead of silently doing something unsafe.
+
+The agent is resilient to a missing card: it still starts, reports no
+identities, and reconnects/refreshes on the next request when the card returns.
+Use `--reader` to select one of several PC/SC readers; `--list-readers` prints
+their names.
+
+### Tests
+
+The unit and host integration suites do not need a card:
+
+```sh
+python3 host/test_pqc_encoding.py
+python3 host/test_pqc_agent.py
+python3 host/test_agent_integration.py
+```
+
+`test_agent_integration.py` starts the real Unix socket server, drives it with
+stock `ssh-add -l`/`-L`, and checks sign, lock/unlock, remove, restart, and
+stale-socket handling against a fake card backend. Hardware validation uses the
+same agent with a real card and the `sshd` harness described below.
+
 ## OpenSSH testing
 
 `ssh-mldsa44-ed25519` is in stock OpenSSH 10.6+.
@@ -185,10 +245,15 @@ PQC and OpenPGP UIF. Regression coverage for suites 30/31 is tracked in
 | `composite_sign.c` / `composite_sign.h` | Legacy OpenPGP composite suites 30/31 |
 | `firmware/` | Pinned build and patch workflow |
 | `host/pqc_card.py` | M1 card bring-up tool |
+| `host/pqcard_agent.py` / `host/pqcard-agent` | M2 SSH agent |
+| `host/pqc_transport.py` | Shared PC/SC APDU and response helpers |
 | `host/pqc_encoding.py` | SSH encoding helpers |
-| `host/test_pqc_encoding.py` | Host-side unit tests |
+| `host/test_pqc_encoding.py` | Host-side encoding unit tests |
+| `host/test_pqc_agent.py` | Agent protocol/backend unit tests |
+| `host/test_agent_integration.py` | Agent socket + `ssh-add` integration tests |
 | `SPEC-PQCARD.md` | Design and APDU contract |
 | `docs/M1-VALIDATION.md` | M1 hardware validation results |
+| `docs/M2-VALIDATION.md` | M2 SSH agent hardware validation results |
 | `docs/OPENPGP.md` | Legacy OpenPGP firmware guide |
 
 ## Project tracking

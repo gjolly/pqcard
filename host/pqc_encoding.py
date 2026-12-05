@@ -48,6 +48,13 @@ ALGORITHMS = {
     ),
 }
 
+CLASSICAL_IDS = {
+    "ed25519": 1,
+    "ed448": 2,
+    "p256": 3,
+    "p384": 4,
+    "p521": 5,
+}
 CLASSICAL_PUBLIC_SIZES = {
     "ed25519": 32,
     "ed448": 57,

@@ -193,6 +193,7 @@ PQC and OpenPGP UIF. Regression coverage for suites 30/31 is tracked in
 
 ## Project tracking
 
+- [PQCARD roadmap project](https://github.com/users/gjolly/projects/1)
 - [Roadmap issue #6](https://github.com/gjolly/esp32s2-security-module/issues/6)
 - [All issues](https://github.com/gjolly/esp32s2-security-module/issues)
 - Milestones: M2 SSH agent, M3 key import + CLI, M4 OpenSSH integration,

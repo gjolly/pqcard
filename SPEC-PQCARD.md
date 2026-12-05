@@ -93,11 +93,12 @@ Implemented for this spec:
 - OpenSSH composite message construction (`m'`).
 - OpenSSH public-key and signature encodings.
 - Generic multi-slot key records.
-- SSH agent and bring-up CLI.
+- SSH agent and management CLI.
+- Key import through `ssh-add` (`ADD_IDENTITY`/`ADD_ID_CONSTRAINED`) and
+  `pqcard import`.
 
 Still missing:
 
-- Key import through `ssh-add` (M3).
 - OpenSSH certificates and broader interop coverage (M4).
 
 ### 3.3 OpenSSH upstream
@@ -385,9 +386,9 @@ Import:
 - The host compares the returned public key with the expected key from the SSH
   private-key file.
 
-Import overwrites an existing slot, unlike generate, which requires an empty
-slot. The M3 agent must require explicit user confirmation before replacing an
-existing card key.
+Import can overwrite an existing slot, unlike generate, which requires an
+empty slot. The agent only imports into a free slot; `pqcard import --slot N`
+requires explicit confirmation before replacing an existing card key.
 
 The card never exports the private blob. `PQC_KEY` has no export operation.
 
@@ -401,9 +402,9 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
   Add a dedicated `EF_UIF_PQC` or call the underlying wait function directly.
 - `PQC_UIF_FID` is initialized to `{0x00, 0x20}` at startup, like the OpenPGP
   UIF files, so the green LED blink after a PQC private-key use is explicit.
-- The bring-up tool exposes disabling presence only as
+- The management CLI exposes disabling presence only as
   `keygen --unsafe-no-button`, which prints a warning. This is development-only
-  and not part of the normal M2/M3 CLI.
+  and not part of the normal CLI.
 - Send `EV_PRESS_BUTTON_WITH_TIMEOUT(...)`, not a bare `EV_PRESS_BUTTON`; a
   zero timeout makes the SDK complete the wait immediately. Use the configured
   button timeout, falling back to 30 seconds.
@@ -439,7 +440,8 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
 ### 7.1 Process and transport
 
 - Python 3.12 + `pyscard` for phase 1. The `host/` package provides both the
-  `pqcard-agent` and the bring-up tools; `nix build .#default` builds it.
+  `pqcard-agent` and the `pqcard` management CLI; `nix build .#default` builds
+  it.
 - One process owns the card in `SCARD_SHARE_EXCLUSIVE` mode.
 - Reuse the APDU/GET RESPONSE helper from `host/src/pqcard/openpgp.py`, factored
   into a module.
@@ -472,26 +474,38 @@ repeat: string key_blob, string comment
 Sign request: `string key_blob, string data, uint32 flags`. Response:
 `string signature_blob`.
 
-`ADD_IDENTITY` layout:
+`ADD_IDENTITY` layout (the same key-specific serialization as
+`openssh-key-v1`):
 
 ```text
 string key_type_name
-string composite_public_key
-string composite_private_key
+string key_specific_public
+string key_specific_private
+string comment
+repeat: byte constraint_type, constraint data
 ```
+
+`ADD_ID_CONSTRAINED` uses the same body. Constraints are `1` (lifetime,
+uint32 seconds), `2` (confirm, no data), and `255` (extension: string name,
+string data). The agent accepts lifetime and confirm; extension constraints are
+rejected because a persistent card key cannot honour them.
 
 This is exactly the draft format, so standard `ssh-add` can drive import:
 
-- `ssh-mldsa44-ed25519`: private = ML-DSA seed (32) || Ed25519 seed (32);
-  public = ML-DSA pk (1312) || Ed25519 pk (32).
-- `ssh-mldsa87-p384`: private = ML-DSA seed (32) || mpint d;
-  public = ML-DSA pk (2592) || string Q.
+- `ssh-mldsa44-ed25519`: public = ML-DSA pk (1312) || Ed25519 pk (32);
+  private = ML-DSA seed (32) || Ed25519 seed (32).
+- `ssh-mldsa87-p384`: public = ML-DSA pk (2592) || string Q;
+  private = ML-DSA seed (32) || mpint d.
+- `ecdsa-sha2-nistp521`: public = string curve || string Q;
+  private = mpint d. This standalone key has no ML-DSA seed.
 
-The agent parses the private blob, normalizes `d` to a 48-byte scalar, and
-sends `PQC_KEY` import with PW3. It compares the public components returned by
-the card with the expected public blob, rejects a mismatch, then refreshes its
-cache. If the slot is occupied, the agent requires explicit confirmation before
-replacing the key.
+The agent parses the private material, normalizes `d` to the curve width, and
+sends `PQC_KEY` import with PW3 to the first free slot. It compares the public
+components returned by the card with the expected public key, rejects a
+mismatch, then refreshes its cache. If every slot is occupied, import fails and
+the user must run `pqcard delete`. The agent never overwrites a card key.
+`pqcard import --slot N` may target an occupied slot but asks for explicit
+confirmation first.
 
 ### 7.3 Card mapping and signing
 
@@ -515,15 +529,21 @@ replacing the key.
   locked, button timeout, no key, unsupported algorithm, card removed.
 - `ssh-add -x`/`-X` map to agent lock/unlock. Lock prevents signing; unlock
   requires the agent passphrase.
+- The package installs a systemd user unit
+  (`lib/systemd/user/pqcard-agent.service`). The flake also exports a NixOS
+  module that enables the user service and sets `SSH_AUTH_SOCK` through
+  `environment.d`.
 
 ### 7.5 Remove/delete semantics
 
 - `ssh-add -d` / `ssh-add -D` remove keys from the **agent session only**.
   They do not erase the card.
-- `pqcard delete --slot N` is the only erase operation. It requires PW3.
+- `pqcard delete --slot N` is the only erase operation. It requires PW3 and an
+  explicit confirmation (or `--yes` in a non-interactive script).
 - This avoids a normal agent cleanup command destroying a hardware key.
-- Importing into an occupied slot replaces the stored key. M3 must prompt for
-  explicit confirmation when the target slot is not empty.
+- The agent imports into the first free slot. Importing through
+  `pqcard import --slot N` into an occupied slot replaces the stored key only
+  after explicit confirmation.
 
 ## 8. CLI and user experience
 
@@ -532,17 +552,20 @@ replacing the key.
 ```text
 pqcard status
 pqcard list
-pqcard keygen --slot N --alg <ssh-algorithm> [--label LABEL] [--comment TEXT]
-pqcard import --slot N <private-key-file>
+pqcard keygen [--slot N] --alg <ssh-algorithm> [--label LABEL] [--comment TEXT]
+pqcard import [--slot N] [--comment TEXT] [--yes] <private-key-file>
 pqcard pubkey --slot N
-pqcard delete --slot N
-pqcard pin change
+pqcard delete --slot N [--yes]
+pqcard pin change [--pin pw1|pw3]
 pqcard agent [--foreground] [--reader NAME] [--pin-timeout SECONDS]
 pqcard env
 ```
 
-`pqcard import` may initially be a wrapper around the agent/`ssh-add`; the
-primary supported import path is standard `ssh-add`.
+`--slot` is optional for `keygen` and `import`; when omitted the first free
+slot is used. `--label` must match the algorithm's canonical composite label.
+`pqcard import` parses unencrypted `openssh-key-v1` files directly; encrypted
+keys are imported through `ssh-add`, which decrypts the file before sending
+`ADD_IDENTITY`. The primary supported import path remains standard `ssh-add`.
 
 ### 8.2 First-time setup
 
@@ -580,20 +603,22 @@ $ ssh user@host
 $ ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 ```
 
-`pqcard env` prints the `SSH_AUTH_SOCK` export line. Provide a systemd user
-unit and an `environment.d` snippet.
+`pqcard env` prints the `SSH_AUTH_SOCK` export line. The package provides a
+systemd user unit and an `environment.d` snippet; the flake's NixOS module
+installs both and enables the user service.
 
 ### 8.4 Listing
 
 ```text
 $ pqcard list
-SLOT  ALGORITHM              FINGERPRINT        ORIGIN      COMMENT
-0     ssh-mldsa44-ed25519    SHA256:...         generated   laptop
-1     ssh-mldsa87-p384       SHA256:...         imported    backup-key
+SLOT  ALGORITHM            FINGERPRINT                                       COMMENT
+0     ssh-mldsa44-ed25519  SHA256:XQn+pPwgpzWLMDXjH9GOaNecj2J83r01wtXtuWMG7/I  laptop
+1     ssh-mldsa87-p384     SHA256:bMu3iG86uPzWE3lStN8JMEdWOlN0cl2mIZqDreped3Y  backup-key
 ```
 
 Fingerprints are the standard OpenSSH SHA-256 fingerprints of the public key
-blob.
+blob. The card record does not distinguish generated from imported keys, so
+`list` does not print an origin column.
 
 ## 9. OpenSSH integration
 
@@ -709,5 +734,5 @@ Resolved in the M1 review:
 - Import uses the slim private-material request; no extended APDUs are needed.
 - PQC signatures increment the OpenPGP signature counter and blink the green
   LED like the OpenPGP path.
-- A per-key “no touch” flag is available only as the bring-up tool’s
-  `--unsafe-no-button`; the normal CLI does not expose it.
+- A per-key “no touch” flag is available only as the CLI’s
+  `--unsafe-no-button`; the normal workflow does not expose it.

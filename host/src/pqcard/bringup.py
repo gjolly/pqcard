@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Exercise the PQCARD vendor APDUs over PC/SC.
+"""PQCARD management CLI.
 
-This is a firmware bring-up tool, not the SSH agent.  It can generate, list,
-read, delete, and sign with the SSH composite slots.  Import is not implemented
-here; the SSH agent milestone (M3) performs it.  The slim PQC_KEY import request
-fits a short APDU, so no extended-APDU support is required.
+This is the user-facing ``pqcard`` command.  It owns the card for one command
+at a time: generate, import, list, read public keys, delete a slot, change a
+PIN, or launch the SSH agent.  Private keys never leave the card; ``import``
+only sends the private material needed for the card to derive and store the
+key.
 """
 
 from __future__ import annotations
@@ -13,134 +14,354 @@ import argparse
 import base64
 import getpass
 import hashlib
+import shlex
 import sys
 from pathlib import Path
 
-from . import encoding as pqc
+from . import __version__, encoding as pqc
+from . import keyfile
 from .transport import (
     CardStatus,
+    CardUnavailable,
     apdu,
     open_card,
     parse_list_records,
     parse_public_response,
 )
 
-CLASSICAL_IDS = pqc.CLASSICAL_IDS
-
 PQC_INS_STATUS = 0x70
 PQC_INS_LIST = 0x71
 PQC_INS_KEY = 0x72
 PQC_INS_SIGN = 0x73
+PQC_INS_CHANGE_PIN = 0x24
 
 PQC_KEY_GENERATE = 0x01
+PQC_KEY_IMPORT = 0x02
 PQC_KEY_DELETE = 0x03
 PQC_KEY_GET_PUBLIC = 0x04
 
+PW1 = 0x81
+PW3 = 0x83
+SLOT_COUNT = pqc.PQC_SLOT_COUNT
+
 
 def verify_pin(connection, reference):
-    label = "Admin PIN" if reference == 0x83 else "Signing PIN"
-    pin = getpass.getpass(f"{label}: ").encode("utf-8")
-    if not pin or len(pin) > 64:
-        raise ValueError("PIN must contain 1–64 bytes")
+    label = "Admin PIN" if reference == PW3 else "Signing PIN"
+    if sys.stdin.isatty():
+        pin = getpass.getpass(f"{label}: ").encode("utf-8")
+        if not pin or len(pin) > 64:
+            raise ValueError("PIN must contain 1–64 bytes")
+    else:
+        # Non-interactive invocation (for example from a script): use the
+        # same pinentry/systemd-ask-password fallback as the agent.
+        from .agent import PinPrompter
+
+        pin = PinPrompter(allow_terminal=False)(reference)
     apdu(connection, 0x20, 0, reference, pin)
 
 
 def public_key_line(algorithm, public_response, comment=""):
-    alg = pqc.ALGORITHMS[algorithm]
+    alg = pqc.ALGORITHMS[algorithm] if isinstance(algorithm, str) else algorithm
     ml, classical = parse_public_response(public_response)
     blob = pqc.encode_public_key(alg, ml, classical)
-    line = f"{algorithm} {base64.b64encode(blob).decode('ascii')}"
+    line = f"{alg.name} {base64.b64encode(blob).decode('ascii')}"
     return f"{line} {comment}".rstrip()
 
 
-def descriptor(algorithm, comment, button):
+def descriptor(algorithm, comment, button, label=None):
     alg = pqc.ALGORITHMS[algorithm]
-    label = alg.label
+    label = label.encode("ascii") if isinstance(label, str) else label
+    if label is None:
+        label = alg.label
+    if label != alg.label:
+        raise ValueError(
+            f"label must be {alg.label.decode('ascii')!r} for {alg.name}"
+        )
     comment = comment.encode("utf-8")
     if not comment or len(comment) > 128:
         raise ValueError("comment must contain 1–128 bytes")
     return bytes([
         alg.level,
-        CLASSICAL_IDS[alg.classical],
+        pqc.CLASSICAL_IDS[alg.classical],
         0x01 if button else 0x00,
         len(label),
     ]) + label + bytes([len(comment)]) + comment
 
 
+def read_records(connection):
+    return parse_list_records(
+        apdu(connection, PQC_INS_LIST, 0, 0, response_size=4096)
+    )
+
+
+def find_record(records, slot):
+    for record in records:
+        if record["slot"] == slot:
+            return record
+    return None
+
+
+def free_slot(records):
+    occupied = {record["slot"] for record in records}
+    for slot in range(SLOT_COUNT):
+        if slot not in occupied:
+            return slot
+    raise ValueError(
+        f"all {SLOT_COUNT} card slots are occupied; delete one first "
+        "with `pqcard delete --slot N`"
+    )
+
+
+def select_slot(records, requested):
+    if requested is None:
+        return free_slot(records)
+    if not 0 <= requested < SLOT_COUNT:
+        raise ValueError(f"slot must be in 0..{SLOT_COUNT - 1}")
+    return requested
+
+
+def slot_key_line(connection, record):
+    algorithm = pqc.algorithm_for_record(record)
+    if algorithm is None:
+        raise ValueError(
+            f"slot {record['slot']} has an unsupported or mismatched key "
+            f"(level={record['level']} classical={record['classical']} "
+            f"label={record['label']!r})"
+        )
+    response = apdu(
+        connection, PQC_INS_KEY, PQC_KEY_GET_PUBLIC, record["slot"],
+        response_size=4096,
+    )
+    return algorithm, public_key_line(algorithm, response, record["comment"])
+
+
+def confirm_action(message, assume_yes=False):
+    if assume_yes:
+        return
+    if not sys.stdin.isatty():
+        raise ValueError(
+            f"{message} Pass --yes to confirm in a non-interactive session."
+        )
+    answer = input(f"{message} [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        raise ValueError("cancelled")
+
+
 def print_status(data):
     if len(data) < 5 or data[4] > len(data) - 5:
         raise ValueError("invalid PQC_STATUS response")
-    print(f"version={data[0]} slots={data[1]} pw1_retries={data[2]} pw3_retries={data[3]}")
+    print(f"version={data[0]} slots={data[1]} pw1_retries={data[2]} "
+          f"pw3_retries={data[3]}")
     print("levels=" + ",".join(str(level) for level in data[5:5 + data[4]]))
-
-
-def print_list(data):
-    for record in parse_list_records(data):
-        print(f"slot={record['slot']} level={record['level']} "
-              f"classical={record['classical']} flags={record['flags']:#04x} "
-              f"label={record['label']} comment={record['comment']}")
-
-
-def command_keygen(connection, args):
-    if not 0 <= args.slot < 8:
-        raise ValueError("slot must be in 0..7")
-    if args.unsafe_no_button:
-        print("warning: --unsafe-no-button stores a key that signs without user presence",
-              file=sys.stderr)
-    verify_pin(connection, 0x83)
-    public_response = apdu(connection, PQC_INS_KEY, PQC_KEY_GENERATE, args.slot,
-                           descriptor(args.alg, args.comment, not args.unsafe_no_button),
-                           response_size=4096)
-    print(public_key_line(args.alg, public_response, args.comment))
 
 
 def command_list(connection, args):
     del args
-    print_list(apdu(connection, PQC_INS_LIST, 0, 0, response_size=2048))
+    records = read_records(connection)
+    rows = []
+    for record in records:
+        algorithm = pqc.algorithm_for_record(record)
+        if algorithm is None:
+            name = "unsupported"
+            fingerprint = "-"
+        else:
+            name = algorithm.name
+            try:
+                _, line = slot_key_line(connection, record)
+                blob = base64.b64decode(line.split()[1])
+                fingerprint = pqc.fingerprint(blob)
+            except (CardStatus, ValueError):
+                fingerprint = "unavailable"
+        rows.append((
+            str(record["slot"]),
+            name,
+            fingerprint,
+            record["comment"],
+        ))
+
+    headers = ("SLOT", "ALGORITHM", "FINGERPRINT", "COMMENT")
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        if rows else len(headers[index])
+        for index in range(len(headers))
+    ]
+    print("  ".join(
+        headers[index].ljust(widths[index]) for index in range(len(headers))
+    ))
+    for row in rows:
+        print("  ".join(
+            row[index].ljust(widths[index]) for index in range(len(headers))
+        ))
 
 
-def command_get(connection, args):
-    if not 0 <= args.slot < 8:
-        raise ValueError("slot must be in 0..7")
-    public_response = apdu(connection, PQC_INS_KEY, PQC_KEY_GET_PUBLIC, args.slot,
-                           response_size=4096)
-    comment = ""
-    for record in parse_list_records(
-            apdu(connection, PQC_INS_LIST, 0, 0, response_size=2048)):
-        if record["slot"] == args.slot:
-            comment = record["comment"]
-            break
-    print(public_key_line(args.alg, public_response, comment))
+def command_keygen(connection, args):
+    records = read_records(connection)
+    slot = select_slot(records, args.slot)
+    if find_record(records, slot) is not None:
+        raise ValueError(
+            f"slot {slot} is occupied; use `pqcard delete --slot {slot}` "
+            "before generating a new key"
+        )
+    if args.unsafe_no_button:
+        print(
+            "warning: --unsafe-no-button stores a key that signs without "
+            "user presence",
+            file=sys.stderr,
+        )
+    payload = descriptor(
+        args.alg, args.comment, not args.unsafe_no_button, args.label
+    )
+    verify_pin(connection, PW3)
+    response = apdu(
+        connection, PQC_INS_KEY, PQC_KEY_GENERATE, slot, payload,
+        response_size=4096,
+    )
+    print(public_key_line(args.alg, response, args.comment))
+
+
+def command_import(connection, args):
+    request = keyfile.parse_private_key_file(args.key)
+    comment = (
+        args.comment.encode("utf-8") if args.comment is not None
+        else request.comment
+    )[:keyfile.MAX_COMMENT]
+    records = read_records(connection)
+    slot = select_slot(records, args.slot)
+    existing = find_record(records, slot)
+    if existing is not None:
+        _, line = slot_key_line(connection, existing)
+        blob = base64.b64decode(line.split()[1])
+        confirm_action(
+            f"Slot {slot} already contains {pqc.fingerprint(blob)}. "
+            "Replace it?",
+            args.yes,
+        )
+
+    verify_pin(connection, PW3)
+    payload = keyfile.build_import_payload(request.key, comment)
+    response = apdu(
+        connection, PQC_INS_KEY, PQC_KEY_IMPORT, slot, payload,
+        response_size=4096,
+    )
+    mldsa_public, classical_public = parse_public_response(response)
+    if (mldsa_public, classical_public) != (
+        request.key.mldsa_public, request.key.classical_public
+    ):
+        raise ValueError(
+            "the card-derived public key does not match the imported private key"
+        )
+    print(public_key_line(request.key.algorithm, response, comment.decode(
+        "utf-8", "replace"
+    )))
+
+
+def command_pubkey(connection, args):
+    records = read_records(connection)
+    record = find_record(records, args.slot)
+    if record is None:
+        raise ValueError(f"slot {args.slot} is empty")
+    algorithm, line = slot_key_line(connection, record)
+    if args.alg is not None and args.alg != algorithm.name:
+        raise ValueError(
+            f"slot {args.slot} contains {algorithm.name}, not {args.alg}"
+        )
+    print(line)
 
 
 def command_delete(connection, args):
-    if not 0 <= args.slot < 8:
-        raise ValueError("slot must be in 0..7")
-    verify_pin(connection, 0x83)
+    records = read_records(connection)
+    record = find_record(records, args.slot)
+    if record is None:
+        raise ValueError(f"slot {args.slot} is empty")
+    _, line = slot_key_line(connection, record)
+    blob = base64.b64decode(line.split()[1])
+    confirm_action(
+        f"Delete slot {args.slot} ({pqc.fingerprint(blob)})? "
+        "This cannot be undone.",
+        args.yes,
+    )
+    verify_pin(connection, PW3)
     apdu(connection, PQC_INS_KEY, PQC_KEY_DELETE, args.slot)
     print(f"deleted slot {args.slot}")
 
 
+def command_pin_change(connection, args):
+    reference = PW1 if args.pin == "pw1" else PW3
+    label = "signing PIN" if reference == PW1 else "admin PIN"
+    minimum = 6 if reference == PW1 else 8
+    current = getpass.getpass(f"Current {label}: ").encode("utf-8")
+    new = getpass.getpass(f"New {label}: ").encode("utf-8")
+    again = getpass.getpass(f"Repeat new {label}: ").encode("utf-8")
+    if not current or len(current) > 64:
+        raise ValueError(f"the current {label} must contain 1–64 bytes")
+    if new != again:
+        raise ValueError("the new PINs do not match")
+    if not minimum <= len(new) <= 64:
+        raise ValueError(f"the new {label} must contain {minimum}–64 bytes")
+    apdu(connection, PQC_INS_CHANGE_PIN, 0, reference, current + new)
+    print(f"changed the {label}")
+
+
 def command_sign(connection, args):
-    if not 0 <= args.slot < 8:
-        raise ValueError("slot must be in 0..7")
-    alg = pqc.ALGORITHMS[args.alg]
+    records = read_records(connection)
+    record = find_record(records, args.slot)
+    if record is None:
+        raise ValueError(f"slot {args.slot} is empty")
+    algorithm = pqc.algorithm_for_record(record)
+    if algorithm is None:
+        raise ValueError(f"slot {args.slot} has an unsupported key")
+    if args.alg is not None and args.alg != algorithm.name:
+        raise ValueError(
+            f"slot {args.slot} contains {algorithm.name}, not {args.alg}"
+        )
     digest = hashlib.sha512(args.message.read_bytes()).digest()
-    verify_pin(connection, 0x81)
-    signature = apdu(connection, PQC_INS_SIGN, 0x9E, args.slot, digest,
-                     response_size=8192)
-    ml_len = pqc.MLDSA_SIGNATURE_SIZES.get(alg.level, 0)
-    classical_len = pqc.CLASSICAL_SIGNATURE_SIZES[alg.classical]
+    verify_pin(connection, PW1)
+    signature = apdu(
+        connection, PQC_INS_SIGN, 0x9E, args.slot, digest, response_size=8192
+    )
+    ml_len = pqc.MLDSA_SIGNATURE_SIZES.get(algorithm.level, 0)
+    classical_len = pqc.CLASSICAL_SIGNATURE_SIZES[algorithm.classical]
     if len(signature) != ml_len + classical_len:
         raise ValueError(f"unexpected signature length {len(signature)}")
-    blob = pqc.encode_signature(alg, signature[:ml_len], signature[ml_len:])
+    blob = pqc.encode_signature(
+        algorithm, signature[:ml_len], signature[ml_len:]
+    )
     with args.output.open("xb") as output:
         output.write(blob)
     print(f"wrote SSH signature blob ({len(blob)} bytes) to {args.output}")
 
 
-def main():
+def command_agent(args):
+    from . import agent
+
+    argv = []
+    reader = args.agent_reader if args.agent_reader is not None else args.reader
+    if reader:
+        argv += ["--reader", reader]
+    if args.socket is not None:
+        argv += ["--socket", str(args.socket)]
+    argv += ["--pin-timeout", str(args.pin_timeout)]
+    if args.foreground:
+        argv.append("--foreground")
+    if args.list_readers:
+        argv.append("--list-readers")
+    for _ in range(args.verbose):
+        argv.append("-v")
+    return agent.main(argv)
+
+
+def command_env(args):
+    del args
+    from . import agent
+
+    print(f"export SSH_AUTH_SOCK={shlex.quote(str(agent.default_socket_path()))}")
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--version", action="version", version=f"pqcard {__version__}"
+    )
     parser.add_argument("--reader", help="exact PC/SC reader name")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -151,45 +372,125 @@ def main():
     list_command = commands.add_parser("list", help="list occupied slots")
     list_command.set_defaults(func=command_list)
 
-    keygen = commands.add_parser("keygen", help="generate a key in a free slot")
-    keygen.add_argument("--slot", type=int, required=True)
+    keygen = commands.add_parser("keygen", help="generate a key on the card")
+    keygen.add_argument(
+        "--slot", type=int,
+        help="slot to use (default: first free slot)",
+    )
     keygen.add_argument("--alg", choices=pqc.ALGORITHMS, required=True)
+    keygen.add_argument("--label", help="composite label (must match --alg)")
     keygen.add_argument("--comment", default="pqcard")
-    keygen.add_argument("--unsafe-no-button", action="store_true",
-                        help="store a key that signs without button approval (development only)")
+    keygen.add_argument(
+        "--unsafe-no-button", action="store_true",
+        help="store a key that signs without button approval (development only)",
+    )
     keygen.set_defaults(func=command_keygen)
 
-    get = commands.add_parser("get", help="print an SSH public key line")
+    import_command = commands.add_parser(
+        "import", help="import an unencrypted OpenSSH private key"
+    )
+    import_command.add_argument(
+        "--slot", type=int,
+        help="slot to use (default: first free slot)",
+    )
+    import_command.add_argument(
+        "--comment", help="card comment (default: the private key's comment)",
+    )
+    import_command.add_argument(
+        "--yes", action="store_true",
+        help="replace an occupied slot without asking",
+    )
+    import_command.add_argument("key", type=Path, help="OpenSSH private-key file")
+    import_command.set_defaults(func=command_import)
+
+    pubkey = commands.add_parser(
+        "pubkey", help="print the SSH public key in a slot"
+    )
+    pubkey.add_argument("--slot", type=int, required=True)
+    pubkey.add_argument("--alg", choices=pqc.ALGORITHMS)
+    pubkey.set_defaults(func=command_pubkey)
+
+    get = commands.add_parser("get", help="alias for pubkey")
     get.add_argument("--slot", type=int, required=True)
-    get.add_argument("--alg", choices=pqc.ALGORITHMS, required=True)
-    get.set_defaults(func=command_get)
+    get.add_argument("--alg", choices=pqc.ALGORITHMS)
+    get.set_defaults(func=command_pubkey)
 
     delete = commands.add_parser("delete", help="erase a slot")
     delete.add_argument("--slot", type=int, required=True)
+    delete.add_argument(
+        "--yes", action="store_true",
+        help="confirm deletion without asking",
+    )
     delete.set_defaults(func=command_delete)
 
-    sign = commands.add_parser("sign", help="sign a file and write an SSH signature blob")
+    pin = commands.add_parser("pin", help="change a card PIN")
+    pin_commands = pin.add_subparsers(dest="pin_command", required=True)
+    pin_change = pin_commands.add_parser("change", help="change PW1 or PW3")
+    pin_change.add_argument(
+        "--pin", choices=("pw1", "pw3"), default="pw3",
+        help="PIN to change (default: admin PIN / PW3)",
+    )
+    pin_change.set_defaults(func=command_pin_change)
+
+    agent_command = commands.add_parser(
+        "agent", help="run the PQCARD OpenSSH agent"
+    )
+    agent_command.add_argument(
+        "--reader", dest="agent_reader",
+        help="exact PC/SC reader name",
+    )
+    agent_command.add_argument("--socket", type=Path)
+    agent_command.add_argument("--pin-timeout", type=float, default=300.0)
+    agent_command.add_argument("--foreground", action="store_true")
+    agent_command.add_argument("--list-readers", action="store_true")
+    agent_command.add_argument("-v", "--verbose", action="count", default=0)
+    agent_command.set_defaults(func=command_agent)
+
+    env = commands.add_parser("env", help="print the SSH_AUTH_SOCK export")
+    env.set_defaults(func=command_env)
+
+    sign = commands.add_parser(
+        "sign", help="sign a file directly with a card key (debug)"
+    )
     sign.add_argument("--slot", type=int, required=True)
-    sign.add_argument("--alg", choices=pqc.ALGORITHMS, required=True)
+    sign.add_argument("--alg", choices=pqc.ALGORITHMS)
     sign.add_argument("--message", type=Path, required=True)
     sign.add_argument("--output", type=Path, required=True)
     sign.set_defaults(func=command_sign)
 
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.command == "agent" or args.command == "env":
+        try:
+            return args.func(args)
+        except (CardStatus, OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            return 1
+
     try:
         from smartcard.Exceptions import SmartcardException
         from smartcard.pcsc.PCSCExceptions import BaseSCardException
     except ModuleNotFoundError as error:
         if error.name != "smartcard":
             raise
-        sys.exit("pyscard is missing; install pqcard with its runtime dependencies.")
+        print(
+            "pyscard is missing; install pqcard with its runtime dependencies.",
+            file=sys.stderr,
+        )
+        return 1
 
     try:
         with open_card(args.reader) as connection:
             args.func(connection, args)
-    except (CardStatus, SmartcardException, BaseSCardException, OSError, ValueError) as error:
-        sys.exit(str(error))
+    except (CardStatus, CardUnavailable, SmartcardException,
+            BaseSCardException, OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

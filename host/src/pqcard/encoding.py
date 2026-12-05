@@ -14,6 +14,7 @@ from dataclasses import dataclass
 COMPOSITE_PREFIX = b"CompositeAlgorithmSignatures2025"
 COMPOSITE_CONTEXT = b"\x00"
 MESSAGE_DIGEST_SIZE = 64
+PQC_SLOT_COUNT = 8
 
 MLDSA_PUBLIC_SIZES = {44: 1312, 65: 1952, 87: 2592}
 MLDSA_SIGNATURE_SIZES = {44: 2420, 65: 3309, 87: 4627}
@@ -89,6 +90,26 @@ CURVE_COORDINATE_SIZES = {
     "p384": 48,
     "p521": 66,
 }
+
+# Card record components -> SSH algorithm name.
+ALGORITHM_BY_COMPONENTS = {
+    (algorithm.level, CLASSICAL_IDS[algorithm.classical]): name
+    for name, algorithm in ALGORITHMS.items()
+}
+
+
+def algorithm_for_record(record: dict) -> Algorithm | None:
+    """Return the SSH algorithm for a ``PQC_LIST`` record, or ``None``."""
+    name = ALGORITHM_BY_COMPONENTS.get((record["level"], record["classical"]))
+    if name is None:
+        return None
+    algorithm = ALGORITHMS[name]
+    label = record["label"]
+    if isinstance(label, bytes):
+        label = label.decode("ascii", "replace")
+    if label != algorithm.label.decode("ascii"):
+        return None
+    return algorithm
 
 
 def _as_bytes(value: bytes | bytearray | memoryview | str) -> bytes:

@@ -193,6 +193,42 @@ class AgentIntegrationTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(shutil.which("ssh-add"), "ssh-add is not available")
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not available")
+    @unittest.skipUnless(
+        ssh_supports("ssh-mldsa44-ed25519"),
+        "this ssh-add does not support ssh-mldsa44-ed25519",
+    )
+    def test_ssh_add_imports_a_new_private_key(self):
+        key_path = pathlib.Path(self.temporary.name) / "id_import"
+        generated = subprocess.run(
+            ["ssh-keygen", "-t", "mldsa44-ed25519", "-N", "",
+             "-C", "imported test", "-f", str(key_path)],
+            capture_output=True, text=True,
+        )
+        if generated.returncode != 0:
+            self.skipTest(f"ssh-keygen cannot create mldsa44 keys: {generated.stderr}")
+
+        self.server.stop()
+        backend = FakeBackend([])
+        self.agent = agent.Agent(backend)
+        self.server = agent.AgentServer(self.socket_path, self.agent)
+        self.server.start()
+
+        added = self._ssh_add(str(key_path))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        self.assertEqual(len(backend.imported), 1)
+        self.assertEqual(backend.imported[0].comment, b"imported test")
+
+        public = self._ssh_add("-L")
+        self.assertEqual(public.returncode, 0, public.stderr)
+        fields = public.stdout.strip().split()
+        self.assertEqual(fields[0], "ssh-mldsa44-ed25519")
+        self.assertEqual(
+            base64.b64decode(fields[1]),
+            backend.keys[0].key_blob,
+        )
+
+    @unittest.skipUnless(shutil.which("ssh-add"), "ssh-add is not available")
     @unittest.skipUnless(
         ssh_supports("ssh-mldsa44-ed25519"),
         "this ssh-add does not support ssh-mldsa44-ed25519",

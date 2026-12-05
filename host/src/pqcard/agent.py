@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from . import __version__, encoding as pqc
+from .keyfile import AddIdentity, build_import_payload, parse_add_identity
 from .transport import (
     CardStatus,
     CardUnavailable,
@@ -62,6 +63,7 @@ PQC_INS_VERIFY = 0x20
 PQC_INS_LIST = 0x71
 PQC_INS_KEY = 0x72
 PQC_INS_SIGN = 0x73
+PQC_KEY_IMPORT = 0x02
 PQC_KEY_GET_PUBLIC = 0x04
 PQC_P1_SIGN = 0x9E
 
@@ -71,12 +73,6 @@ PQC_FLAG_REQUIRE_BUTTON = 0x01
 
 MAX_MESSAGE_SIZE = 16 * 1024 * 1024
 DEFAULT_PIN_TIMEOUT = 300.0
-
-# Card record components -> SSH composite algorithm name.
-ALGORITHM_BY_COMPONENTS = {
-    (algorithm.level, pqc.CLASSICAL_IDS[algorithm.classical]): name
-    for name, algorithm in pqc.ALGORITHMS.items()
-}
 
 
 class AgentError(Exception):
@@ -438,6 +434,13 @@ class CardSession:
             self.transmit(PQC_INS_KEY, PQC_KEY_GET_PUBLIC, slot, response_size=4096)
         )
 
+    def import_key(self, slot: int, payload: bytes) -> tuple[bytes, bytes]:
+        return parse_public_response(
+            self.transmit(
+                PQC_INS_KEY, PQC_KEY_IMPORT, slot, payload, response_size=4096
+            )
+        )
+
     def sign(self, slot: int, digest: bytes) -> bytes:
         return self.transmit(
             PQC_INS_SIGN, PQC_P1_SIGN, slot, digest, response_size=8192
@@ -512,6 +515,45 @@ class PqcCardBackend:
             keys.sort(key=lambda key: key.slot)
             return keys
 
+    def import_key(self, request: AddIdentity) -> AgentKey:
+        """Import a parsed ADD_IDENTITY key into the first free card slot."""
+        key = request.key
+        comment = (request.comment or key.algorithm.name.encode("utf-8"))[:128]
+        with self._lock:
+            records = self.session.list_records()
+            occupied = {record["slot"] for record in records}
+            slot = next(
+                (candidate for candidate in range(pqc.PQC_SLOT_COUNT)
+                 if candidate not in occupied),
+                None,
+            )
+            if slot is None:
+                raise AgentError(
+                    "all PQCARD key slots are occupied; "
+                    "use pqcard delete --slot N to free one"
+                )
+
+            self._ensure_pin(PW3)
+            payload = build_import_payload(key, comment)
+            try:
+                response = self.session.import_key(slot, payload)
+            except CardStatus as error:
+                raise AgentError(describe_status(error.status)) from error
+            mldsa_public, classical_public = response
+            if (mldsa_public, classical_public) != (
+                key.mldsa_public, key.classical_public
+            ):
+                raise AgentError(
+                    "the card-derived public key does not match the imported "
+                    "private key"
+                )
+            key_blob = pqc.encode_public_key(
+                key.algorithm, mldsa_public, classical_public
+            )
+            return AgentKey(
+                slot, key.algorithm, key_blob, comment, PQC_FLAG_REQUIRE_BUTTON
+            )
+
     def sign(self, key: AgentKey, data: bytes) -> bytes:
         with self._lock:
             self._ensure_pin(PW1)
@@ -573,13 +615,7 @@ class PqcCardBackend:
 
 
 def algorithm_for_record(record: dict) -> pqc.Algorithm | None:
-    name = ALGORITHM_BY_COMPONENTS.get((record["level"], record["classical"]))
-    if name is None:
-        return None
-    algorithm = pqc.ALGORITHMS[name]
-    if record["label"] != algorithm.label.decode("ascii"):
-        return None
-    return algorithm
+    return pqc.algorithm_for_record(record)
 
 
 class Agent:
@@ -591,6 +627,8 @@ class Agent:
         self.locked = False
         self._lock_digest: bytes | None = None
         self.hidden_keys: set[bytes] = set()
+        self.expiries: dict[bytes, float] = {}
+        self.card_keys: list[AgentKey] = []
         self.keys: list[AgentKey] = []
         self.by_blob: dict[bytes, AgentKey] = {}
 
@@ -614,11 +652,13 @@ class Agent:
             if request in (SSH_AGENTC_REMOVE_ALL_IDENTITIES,):
                 return self._remove_all_identities(body)
             if request in (SSH_AGENTC_ADD_IDENTITY, SSH_AGENTC_ADD_ID_CONSTRAINED):
-                LOG.info("key import arrives in M3; use the pqcard bring-up tool keygen for now")
-                return bytes([SSH2_AGENT_FAILURE])
+                return self._add_identity(body)
             if request == SSH_AGENTC_EXTENSION:
                 return bytes([SSH_AGENT_EXTENSION_FAILURE])
             LOG.warning("unsupported agent request %d", request)
+            return bytes([SSH2_AGENT_FAILURE])
+        except CardStatus as error:
+            LOG.warning("%s", describe_status(error.status))
             return bytes([SSH2_AGENT_FAILURE])
         except (AgentError, CardUnavailable, ValueError) as error:
             LOG.warning("%s", error)
@@ -640,7 +680,18 @@ class Agent:
         except Exception:
             LOG.exception("cannot enumerate card identities")
             keys = []
-        self.keys = [key for key in keys if key.key_blob not in self.hidden_keys]
+
+        self.card_keys = keys
+        now = time.monotonic()
+        for blob, expiry in list(self.expiries.items()):
+            if expiry <= now:
+                self.expiries.pop(blob, None)
+                self.hidden_keys.add(blob)
+        self.keys = [
+            key for key in keys
+            if key.key_blob not in self.hidden_keys
+            and (key.key_blob not in self.expiries or self.expiries[key.key_blob] > now)
+        ]
         self.by_blob = {key.key_blob: key for key in self.keys}
 
     def _identities(self) -> bytes:
@@ -706,12 +757,33 @@ class Agent:
             self._lock_digest = None
         return bytes([SSH2_AGENT_SUCCESS])
 
+    def _add_identity(self, body: bytes) -> bytes:
+        request = parse_add_identity(body)
+        key_blob = request.key.public_blob
+        with self.lock:
+            if self.locked:
+                raise CardLocked("agent is locked")
+            self._refresh()
+            if not any(
+                card_key.key_blob == key_blob for card_key in self.card_keys
+            ):
+                imported = self.backend.import_key(request)
+                key_blob = imported.key_blob
+            else:
+                LOG.info("key is already present on the card; not re-importing")
+            self.hidden_keys.discard(key_blob)
+            if request.lifetime is not None:
+                self.expiries[key_blob] = time.monotonic() + request.lifetime
+            self._refresh()
+        return bytes([SSH2_AGENT_SUCCESS])
+
     def _remove_identity(self, body: bytes) -> bytes:
         key_blob, offset = read_string(body, 0)
         if offset != len(body):
             raise ProtocolError("trailing data in remove request")
         with self.lock:
             self.hidden_keys.add(key_blob)
+            self.expiries.pop(key_blob, None)
             self.by_blob.pop(key_blob, None)
             self.keys = [key for key in self.keys if key.key_blob != key_blob]
         return bytes([SSH2_AGENT_SUCCESS])
@@ -726,6 +798,7 @@ class Agent:
             self.hidden_keys.update(self.by_blob)
             self._refresh()
             self.hidden_keys.update(self.by_blob)
+            self.expiries.clear()
             self.keys = []
             self.by_blob = {}
         return bytes([SSH2_AGENT_SUCCESS])

@@ -33,15 +33,16 @@ board. It is now a secondary mode; see [`docs/OPENPGP.md`](docs/OPENPGP.md).
 | --- | --- |
 | M1 firmware: composite slots, keygen/import/sign | ✅ implemented and hardware-validated |
 | M2 SSH agent: `pqcard-agent`, `SSH_AUTH_SOCK` | ✅ implemented and hardware-validated ([#1](https://github.com/gjolly/esp32s2-security-module/issues/1)) |
-| M3 key import + `pqcard` CLI | ⬜ planned ([#2](https://github.com/gjolly/esp32s2-security-module/issues/2)) |
+| M3 key import + `pqcard` CLI | ✅ implemented and hardware-validated ([#2](https://github.com/gjolly/esp32s2-security-module/issues/2), [results](docs/M3-VALIDATION.md)) |
 | M4 OpenSSH certificates, file signing, polish | ⬜ planned ([#3](https://github.com/gjolly/esp32s2-security-module/issues/3)) |
 | M5 PKCS#11 provider | ⬜ planned ([#4](https://github.com/gjolly/esp32s2-security-module/issues/4)) |
 
 The pinned roadmap is issue
 [#6](https://github.com/gjolly/esp32s2-security-module/issues/6). The detailed
 design and APDU contract are in [`SPEC-PQCARD.md`](SPEC-PQCARD.md); hardware
-results are in [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md) and
-[`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md).
+results are in [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md),
+[`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md), and
+[`docs/M3-VALIDATION.md`](docs/M3-VALIDATION.md).
 
 ## Architecture
 
@@ -121,44 +122,73 @@ Factory PINs are signing PIN `123456` and admin PIN `12345678`. Change them
 before real use. The OpenPGP KDF data object must remain disabled for the
 current host tooling, which is the factory default.
 
-## M1 bring-up tool
+## Management CLI (`pqcard`)
 
 The host needs a running PC/SC service and an exclusive reader connection.
+`pqcard` is the management CLI; it is packaged in the same Nix output as the
+agent.
 
 ```sh
 nix run .#pqcard -- --reader "your reader name" status
+nix run .#pqcard -- --reader "your reader name" list
+
+# Generate on the card (no backup; the private key never leaves the card):
 nix run .#pqcard -- --reader "your reader name" \
-  keygen --slot 0 --alg ssh-mldsa44-ed25519
+  keygen --slot 0 --alg ssh-mldsa44-ed25519 --comment laptop
 nix run .#pqcard -- --reader "your reader name" \
-  get --slot 0 --alg ssh-mldsa44-ed25519 > id_pqc.pub
+  pubkey --slot 0 > id_pqc.pub
 ssh-keygen -lf id_pqc.pub
 
 # Transitional, GitHub-compatible classical key:
 nix run .#pqcard -- --reader "your reader name" \
   keygen --slot 1 --alg ecdsa-sha2-nistp521
 nix run .#pqcard -- --reader "your reader name" \
-  get --slot 1 --alg ecdsa-sha2-nistp521 > id_ecdsa_p521.pub
+  pubkey --slot 1 > id_ecdsa_p521.pub
 ```
 
-`get` and `keygen` print a standard base64 `.pub` line. `ssh-keygen -lf`
-accepts `ssh-mldsa44-ed25519` with stock OpenSSH 10.6+. For
+`pubkey`/`get` and `keygen` print a standard base64 `.pub` line. `--slot` is
+optional for `keygen` and `import`; when omitted, the first free slot is used.
+
+Import an existing OpenSSH private key (the file is your backup):
+
+```sh
+pqcard import /tmp/id_mldsa87_p384
+pqcard pubkey --slot N > ~/.ssh/id_mldsa87_p384.pub
+shred -u /tmp/id_mldsa87_p384
+```
+
+`pqcard import` accepts unencrypted `openssh-key-v1` files for
+`ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`, and `ecdsa-sha2-nistp521`. For an
+encrypted key, let `ssh-add` decrypt it and import through the agent (below).
+Import compares the public key derived by the card with the key in the file and
+refuses a mismatch. If the target slot is occupied, the CLI asks before
+replacing the card key.
+
+Other commands:
+
+```sh
+pqcard delete --slot N          # asks first; the only card erase operation
+pqcard pin change               # admin PIN (PW3) by default
+pqcard pin change --pin pw1     # signing PIN
+pqcard env                      # print the SSH_AUTH_SOCK export line
+pqcard agent [--reader NAME] [--pin-timeout SECONDS]
+```
+
+`ssh-keygen -lf` accepts `ssh-mldsa44-ed25519` with stock OpenSSH 10.6+. For
 `ssh-mldsa87-p384`, use the patched build described below.
 `ecdsa-sha2-nistp521` is a standard key type accepted by stock OpenSSH and
 GitHub today, so it needs no patched client. Remember that this key is
 classical-only and exists to bridge the transition; use a composite key when
 your servers support one.
 
-The host-side encoders and the composite message construction have unit tests
-that do not need a card:
+The host-side encoders, import parsers, and the composite message construction
+have unit tests that do not need a card:
 
 ```sh
 nix build .#default   # runs the test suite
 # or, outside Nix:
 uv run pytest
 ```
-
-This is a bring-up tool, not the final SSH agent. The agent in M2 takes over the
-`SSH_AUTH_SOCK` integration; import through `ssh-add` arrives in M3.
 
 ## M2 SSH agent
 
@@ -177,11 +207,21 @@ ssh-add -l
 ssh-add -L
 ```
 
-The agent implements `SSH2_AGENTC_REQUEST_IDENTITIES` and
-`SSH2_AGENTC_SIGN_REQUEST`, plus lock/unlock, remove-identity, and remove-all.
-It enumerates the card with `PQC_LIST` + get-public and supports
+The agent implements `SSH2_AGENTC_REQUEST_IDENTITIES`,
+`SSH2_AGENTC_SIGN_REQUEST`, `SSH_AGENTC_ADD_IDENTITY`,
+`SSH_AGENTC_ADD_ID_CONSTRAINED`, lock/unlock, remove-identity, and
+remove-all. It enumerates the card with `PQC_LIST` + get-public and supports
 `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`, and the transitional standalone
 `ecdsa-sha2-nistp521` key type.
+
+`ssh-add <private-key>` imports an existing key into the first free card slot.
+The agent parses the OpenSSH private-key blob, sends only the ML-DSA seed and
+classical private material to the card with PW3, and verifies that the public
+key derived by the card matches the supplied key. A full card reports an error;
+`pqcard delete --slot N` frees a slot. `ssh-add -c` and `ssh-add -t` constraints
+are accepted; the per-key button flag already provides confirmation, and a
+lifetime hides the imported identity from the current agent session after it
+expires. Keys already present on the card are not re-imported.
 
 On the first signature it asks for PW1. The PIN is cached in memory for
 `--pin-timeout` seconds (default 300) and cleared on lock or card reset. Use
@@ -199,13 +239,38 @@ ssh-add -D   # hide identities in this agent session only
 
 `ssh-add -d`/`-D` never erase the card. Use
 `nix run .#pqcard -- --reader "your reader name" delete --slot N` to erase a
-slot. Import through `ssh-add <private-key>` is M3 work; the agent
-currently rejects `ADD_IDENTITY` instead of silently doing something unsafe.
+slot; the CLI asks for confirmation before deleting.
 
 The agent is resilient to a missing card: it still starts, reports no
 identities, and reconnects/refreshes on the next request when the card returns.
 Use `--reader` to select one of several PC/SC readers; `--list-readers` prints
 their names.
+
+### systemd user unit
+
+The package installs `lib/systemd/user/pqcard-agent.service`. On NixOS, the
+flake exposes a module so the service and `SSH_AUTH_SOCK` are set up for you:
+
+```nix
+{
+  inputs.pqcard.url = "path:/path/to/esp32-security-module/openpgp";
+
+  # In your NixOS configuration:
+  imports = [ inputs.pqcard.nixosModules.default ];
+  services.pqcard-agent.enable = true;
+  # services.pqcard-agent.reader = "Pol Henarejos Pico OpenPGP [HID Interface]";
+}
+```
+
+Then enable the user service once:
+
+```sh
+systemctl --user enable --now pqcard-agent
+systemctl --user status pqcard-agent
+```
+
+Without the module, run `pqcard agent` under your own supervisor, or link the
+packaged unit manually.
 
 ### Tests
 
@@ -253,6 +318,10 @@ On the server, add `PubkeyAcceptedAlgorithms +ssh-mldsa87-p384` to
   command.
 - Signing uses PW1 and, by default, waits for the BOOT button. Generate,
   import, and delete use PW3.
+- Import sends only private material; the card derives the public key and the
+  host rejects a mismatch. The agent imports into a free slot and never
+  overwrites or deletes a card key. `pqcard import` asks before replacing an
+  occupied slot, and `pqcard delete` asks before erasing one.
 - PIN retries and the encrypted key container follow the existing Pico OpenPGP
   storage design. See [`docs/OPENPGP.md`](docs/OPENPGP.md) for the optional HMAC
   eFuse-backed storage root.
@@ -279,19 +348,23 @@ PQC and OpenPGP UIF. Regression coverage for suites 30/31 is tracked in
 | `pqc_sign.c` / `pqc_sign.h` | SSH composite key slots and APDUs |
 | `composite_sign.c` / `composite_sign.h` | Legacy OpenPGP composite suites 30/31 |
 | `firmware/` | Pinned build and patch workflow |
-| `host/src/pqcard/bringup.py` | M1 card bring-up tool (`pqcard`) |
-| `host/src/pqcard/agent.py` | M2 SSH agent (`pqcard-agent`) |
+| `host/src/pqcard/bringup.py` | Management CLI (`pqcard`) |
+| `host/src/pqcard/agent.py` | SSH agent (`pqcard-agent`) |
+| `host/src/pqcard/keyfile.py` | OpenSSH private-key and ADD_IDENTITY parsing |
 | `host/src/pqcard/openpgp.py` | OpenPGP provisioning tool (`pqcard-openpgp`) |
 | `host/src/pqcard/transport.py` | Shared PC/SC APDU and response helpers |
 | `host/src/pqcard/encoding.py` | SSH encoding helpers |
 | `host/tests/test_encoding.py` | Host-side encoding unit tests |
+| `host/tests/test_keyfile.py` | Private-key and import-request unit tests |
 | `host/tests/test_agent.py` | Agent protocol/backend unit tests |
 | `host/tests/test_integration.py` | Agent socket + `ssh-add` integration tests |
 | `host/pyproject.toml` | Python package and entry points |
-| `host/package.nix` / `flake.nix` | Nix package and flake output |
+| `host/package.nix` / `flake.nix` | Nix package, systemd unit, and flake outputs |
+| `nix/module.nix` | NixOS module for the systemd user service |
 | `SPEC-PQCARD.md` | Design and APDU contract |
 | `docs/M1-VALIDATION.md` | M1 hardware validation results |
 | `docs/M2-VALIDATION.md` | M2 SSH agent hardware validation results |
+| `docs/M3-VALIDATION.md` | M3 import/CLI hardware validation results |
 | `docs/OPENPGP.md` | Legacy OpenPGP firmware guide |
 
 ## Project tracking

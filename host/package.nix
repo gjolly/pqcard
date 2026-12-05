@@ -16,6 +16,7 @@ python3.pkgs.buildPythonApplication {
       ./README.md
       ./src
       ./tests
+      ./systemd
     ];
   };
 
@@ -30,11 +31,20 @@ python3.pkgs.buildPythonApplication {
   '';
 
   postInstall = ''
-    wrapProgram $out/bin/pqcard-agent \
-      --prefix PATH : ${lib.makeBinPath [ pinentry-gnome3 ]}
+    for program in pqcard-agent pqcard; do
+      wrapProgram $out/bin/$program \
+        --prefix PATH : ${lib.makeBinPath [ pinentry-gnome3 ]}
+    done
+
+    install -Dm644 ${./systemd/pqcard-agent.service.in} \
+      $out/lib/systemd/user/pqcard-agent.service
+    substituteInPlace $out/lib/systemd/user/pqcard-agent.service \
+      --replace-fail @package@ $out
+    install -Dm644 ${./systemd/pqcard.environment} \
+      $out/etc/environment.d/50-pqcard.conf
   '';
 
-  pythonImportsCheck = [ "pqcard.agent" ];
+  pythonImportsCheck = [ "pqcard.agent" "pqcard.bringup" "pqcard.keyfile" ];
 
   meta = {
     description = "OpenSSH agent and host tools for the PQCARD composite ML-DSA smart card";

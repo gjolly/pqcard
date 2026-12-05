@@ -1,0 +1,13 @@
+[Unit]
+Description=PQCARD OpenSSH agent
+Documentation=https://github.com/gjolly/esp32s2-security-module
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@package@/bin/pqcard-agent
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

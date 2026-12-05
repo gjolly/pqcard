@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pqcard"
-version = "0.2.0"
+version = "0.3.0"
 description = "OpenSSH agent and host tools for the PQCARD composite ML-DSA smart card"
 readme = "README.md"
 requires-python = ">=3.10"

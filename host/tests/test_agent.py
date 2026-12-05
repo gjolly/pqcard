@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from pqcard import agent, encoding as pqc
+from pqcard import agent, encoding as pqc, keyfile
 from pqcard.transport import CardUnavailable
 
 
@@ -58,13 +58,30 @@ class FakeBackend:
         self.keys = list(keys)
         self.available = True
         self.signed = []
+        self.imported = []
         self.clear_count = 0
         self.error = None
+        self.import_error = None
 
     def identities(self):
         if not self.available:
             raise CardUnavailable("card removed")
         return list(self.keys)
+
+    def import_key(self, request):
+        if not self.available:
+            raise CardUnavailable("card removed")
+        if self.import_error is not None:
+            raise self.import_error
+        self.imported.append(request)
+        slot = max((key.slot for key in self.keys), default=-1) + 1
+        comment = request.comment or request.key.algorithm.name.encode()
+        key = agent.AgentKey(
+            slot, request.key.algorithm, request.key.public_blob, comment,
+            agent.PQC_FLAG_REQUIRE_BUTTON,
+        )
+        self.keys.append(key)
+        return key
 
     def sign(self, key, data):
         if not self.available:
@@ -97,6 +114,62 @@ def sign_request(key_blob, data, flags=0):
         + pqc.ssh_string(key_blob)
         + pqc.ssh_string(data)
         + flags.to_bytes(4, "big")
+    )
+
+
+def make_import_key(name="ssh-mldsa44-ed25519"):
+    algorithm = pqc.ALGORITHMS[name]
+    mldsa_public = bytes(
+        (index * 7 + 1) & 0xFF
+        for index in range(pqc.MLDSA_PUBLIC_SIZES.get(algorithm.level, 0))
+    )
+    size = pqc.CLASSICAL_PUBLIC_SIZES[algorithm.classical]
+    if algorithm.classical in PUBLIC_POINTS:
+        classical_public = PUBLIC_POINTS[algorithm.classical]
+    else:
+        classical_public = bytes((index * 3) & 0xFF for index in range(size))
+    private_size = pqc.CURVE_COORDINATE_SIZES.get(
+        algorithm.classical, size
+    )
+    return keyfile.ImportKey(
+        algorithm=algorithm,
+        mldsa_public=mldsa_public,
+        classical_public=classical_public,
+        mldsa_seed=b"\x55" * 32 if algorithm.level else b"",
+        classical_private=b"\x66" * private_size,
+    )
+
+
+def add_identity_request(key, comment=b"imported", constrained=False,
+                         constraints=b""):
+    if key.algorithm.name == "ssh-mldsa44-ed25519":
+        fields = (
+            pqc.ssh_string(key.mldsa_public + key.classical_public)
+            + pqc.ssh_string(key.mldsa_seed + key.classical_private)
+        )
+    elif key.algorithm.name == "ssh-mldsa87-p384":
+        fields = (
+            pqc.ssh_string(key.mldsa_public + pqc.ssh_string(key.classical_public))
+            + pqc.ssh_string(key.mldsa_seed + pqc.ssh_string(key.classical_private))
+        )
+    elif key.algorithm.name == "ecdsa-sha2-nistp521":
+        fields = (
+            pqc.ssh_string(b"nistp521")
+            + pqc.ssh_string(key.classical_public)
+            + pqc.ssh_string(key.classical_private)
+        )
+    else:
+        raise AssertionError("unsupported test key")
+    request = (
+        agent.SSH_AGENTC_ADD_ID_CONSTRAINED if constrained
+        else agent.SSH_AGENTC_ADD_IDENTITY
+    )
+    return (
+        bytes([request])
+        + pqc.ssh_string(key.algorithm.name)
+        + fields
+        + pqc.ssh_string(comment)
+        + constraints
     )
 
 
@@ -219,9 +292,66 @@ class AgentProtocolTests(unittest.TestCase):
         response = self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
         self.assertEqual(parse_identities(response), [])
 
-    def test_add_identity_is_rejected_until_m3(self):
-        response = self.agent.handle(bytes([agent.SSH_AGENTC_ADD_IDENTITY]))
+    def test_add_identity_imports_to_a_free_slot(self):
+        key = make_import_key()
+        response = self.agent.handle(add_identity_request(key, b"laptop"))
+        self.assertEqual(response, bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(len(self.backend.imported), 1)
+        self.assertEqual(self.backend.imported[0].comment, b"laptop")
+        identities = parse_identities(
+            self.agent.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+        )
+        self.assertIn(key.public_blob, [blob for blob, _ in identities])
+
+    def test_add_id_constrained_is_accepted(self):
+        key = make_import_key()
+        constraints = b"\x01" + (60).to_bytes(4, "big") + b"\x02"
+        response = self.agent.handle(add_identity_request(
+            key, b"temporary", constrained=True, constraints=constraints
+        ))
+        self.assertEqual(response, bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(len(self.backend.imported), 1)
+        self.assertIn(key.public_blob, self.agent.expiries)
+
+    def test_add_identity_does_not_reimport_an_existing_key(self):
+        key = make_import_key()
+        request = add_identity_request(key, b"laptop")
+        self.assertEqual(self.agent.handle(request),
+                         bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(self.agent.handle(request),
+                         bytes([agent.SSH2_AGENT_SUCCESS]))
+        self.assertEqual(len(self.backend.imported), 1)
+
+    def test_add_identity_with_unsupported_key_fails(self):
+        response = self.agent.handle(
+            bytes([agent.SSH_AGENTC_ADD_IDENTITY])
+            + pqc.ssh_string(b"ssh-ed25519")
+            + pqc.ssh_string(b"\x00" * 32)
+        )
         self.assertEqual(response, bytes([agent.SSH2_AGENT_FAILURE]))
+
+    def test_add_identity_when_locked_fails(self):
+        lock = bytes([agent.SSH_AGENTC_LOCK]) + pqc.ssh_string(b"passphrase")
+        self.assertEqual(self.agent.handle(lock), bytes([agent.SSH2_AGENT_SUCCESS]))
+        response = self.agent.handle(add_identity_request(make_import_key()))
+        self.assertEqual(response, bytes([agent.SSH2_AGENT_FAILURE]))
+        self.assertEqual(self.backend.imported, [])
+
+    def test_expired_lifetime_hides_the_import_from_this_session(self):
+        key = make_import_key()
+        backend = FakeBackend([])
+        agent_instance = agent.Agent(backend)
+        constraints = b"\x01" + (0).to_bytes(4, "big")
+        self.assertEqual(
+            agent_instance.handle(add_identity_request(
+                key, b"one-shot", constrained=True, constraints=constraints
+            )),
+            bytes([agent.SSH2_AGENT_SUCCESS]),
+        )
+        identities = parse_identities(
+            agent_instance.handle(bytes([agent.SSH_AGENTC_REQUEST_IDENTITIES]))
+        )
+        self.assertEqual(identities, [])
 
     def test_extension_failure(self):
         response = self.agent.handle(bytes([agent.SSH_AGENTC_EXTENSION]))
@@ -254,7 +384,8 @@ class FakeConnection:
 
     def __init__(self, list_data=b"", public_data=b"", pin=b"123456",
                  signature=b"", verify_status=0x9000,
-                 sign_statuses=(0x9000,), fail_on_transmit=False):
+                 sign_statuses=(0x9000,), fail_on_transmit=False,
+                 import_public_data=b"", import_status=0x9000):
         self.list_data = list_data
         self.public_data = public_data
         self.pin = pin
@@ -262,9 +393,12 @@ class FakeConnection:
         self.verify_status = verify_status
         self.sign_statuses = list(sign_statuses)
         self.fail_on_transmit = fail_on_transmit
+        self.import_public_data = import_public_data
+        self.import_status = import_status
         self.verify_count = 0
         self.sign_digests = []
         self.get_public_count = 0
+        self.import_payloads = []
         self.disconnected = False
 
     def transmit(self, command):
@@ -276,6 +410,12 @@ class FakeConnection:
         if instruction == agent.PQC_INS_LIST:
             return list(self.list_data), 0x90, 0
         if instruction == agent.PQC_INS_KEY:
+            if command[2] == agent.PQC_KEY_IMPORT:
+                length = command[4]
+                self.import_payloads.append(bytes(command[5:5 + length]))
+                if self.import_status != 0x9000:
+                    return [], self.import_status >> 8, self.import_status & 0xFF
+                return list(self.import_public_data), 0x90, 0
             self.get_public_count += 1
             return list(self.public_data), 0x90, 0
         if instruction == agent.PQC_INS_VERIFY:
@@ -401,6 +541,76 @@ class CardBackendTests(unittest.TestCase):
         connection = FakeConnection(record, self.public_data)
         backend = self.backend(connection)
         self.assertEqual(backend.identities(), [])
+
+    def test_import_uses_first_free_slot_and_slim_payload(self):
+        key = make_import_key()
+        connection = FakeConnection(
+            self.list_data, self.public_data, pin=b"12345678",
+            import_public_data=public_response(
+                key.mldsa_public, key.classical_public
+            ),
+        )
+        prompts = []
+        backend = self.backend(
+            connection,
+            prompter=lambda reference: prompts.append(reference) or b"12345678",
+        )
+        imported = backend.import_key(
+            keyfile.AddIdentity(key=key, comment=b"laptop")
+        )
+        self.assertEqual(imported.slot, 1)
+        self.assertEqual(imported.comment, b"laptop")
+        self.assertEqual(prompts, [agent.PW3])
+        self.assertEqual(len(connection.import_payloads), 1)
+        payload = connection.import_payloads[0]
+        self.assertEqual(payload, keyfile.build_import_payload(key, b"laptop"))
+        self.assertLessEqual(len(payload), 255)
+
+    def test_import_rejects_a_public_key_mismatch(self):
+        key = make_import_key()
+        connection = FakeConnection(
+            self.list_data, self.public_data, pin=b"12345678",
+            import_public_data=public_response(b"\x00" * 1312, b"\x00" * 32),
+        )
+        backend = self.backend(
+            connection, prompter=lambda reference: b"12345678"
+        )
+        with self.assertRaises(agent.AgentError):
+            backend.import_key(keyfile.AddIdentity(key=key))
+
+    def test_import_fails_when_all_slots_are_occupied(self):
+        records = b"".join(
+            list_record(
+                slot, 44, pqc.CLASSICAL_IDS["ed25519"], 1,
+                pqc.ALGORITHMS["ssh-mldsa44-ed25519"].label, b"x",
+            )
+            for slot in range(pqc.PQC_SLOT_COUNT)
+        )
+        connection = FakeConnection(records, self.public_data)
+        backend = self.backend(
+            connection, prompter=lambda reference: b"12345678"
+        )
+        with self.assertRaises(agent.AgentError):
+            backend.import_key(
+                keyfile.AddIdentity(key=make_import_key())
+            )
+        self.assertEqual(connection.import_payloads, [])
+
+    def test_import_reports_card_errors(self):
+        key = make_import_key()
+        connection = FakeConnection(
+            self.list_data, self.public_data, pin=b"12345678",
+            import_public_data=public_response(
+                key.mldsa_public, key.classical_public
+            ),
+            import_status=0x6982,
+        )
+        backend = self.backend(
+            connection, prompter=lambda reference: b"12345678"
+        )
+        with self.assertRaises(agent.AgentError) as raised:
+            backend.import_key(keyfile.AddIdentity(key=key))
+        self.assertIn("PIN not verified", str(raised.exception))
 
     def test_sign_sends_sha512_and_encodes_signature(self):
         connection = FakeConnection(

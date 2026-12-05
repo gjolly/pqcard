@@ -15,7 +15,11 @@
         in
         {
           default = pkgs.callPackage ./host/package.nix { };
+          pqcard = self.packages.${system}.default;
         });
+
+      nixosModules.default = import ./nix/module.nix;
+      nixosModules.pqcard-agent = self.nixosModules.default;
 
       apps = forAllSystems (system:
         let
@@ -30,7 +34,7 @@
           pqcard = {
             type = "app";
             program = "${package}/bin/pqcard";
-            meta.description = "PQCARD card bring-up tool";
+            meta.description = "PQCARD management CLI";
           };
           pqcard-openpgp = {
             type = "app";

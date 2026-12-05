@@ -1,146 +1,199 @@
-# Composite OpenPGP signing on the LOLIN S2 Mini
+# PQCARD: composite ML-DSA SSH signer on the LOLIN S2 Mini
 
-This firmware turns a LOLIN S2 Mini (ESP32-S2) into a USB OpenPGP smart card. It generates and stores both private components on the board for each RFC 9980 signing suite. Signing uses the card's signing PIN and configured user-presence policy. The standard OpenPGP authentication slot supports RSA-4096 for SSH through gpg-agent. [RFC 9980](https://www.rfc-editor.org/rfc/rfc9980.html#section-5)
+PQCARD turns a LOLIN S2 Mini (ESP32-S2) into a USB CCID smart card that holds
+composite ML-DSA private keys. The target use case is OpenSSH:
 
-| Algorithm | Signing suite |
+- `ssh-mldsa44-ed25519` (ML-DSA-44 + Ed25519)
+- `ssh-mldsa87-p384` (ML-DSA-87 + ECDSA P-384)
+
+The private keys never leave the card. A small host agent exposes them through
+`SSH_AUTH_SOCK`, so normal OpenSSH tools can use them:
+
+```sh
+ssh-add -l
+ssh-add ~/.ssh/id_mldsa87_p384
+ssh user@host
+ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
+```
+
+The original OpenPGP card functionality still builds and runs on the same
+board. It is now a secondary mode; see [`docs/OPENPGP.md`](docs/OPENPGP.md).
+
+## Status
+
+| Milestone | State |
 | --- | --- |
-| 30 | ML-DSA-65 + Ed25519 |
-| 31 | ML-DSA-87 + Ed448 |
+| M1 firmware: composite slots, keygen/import/sign | ✅ implemented and hardware-validated |
+| M2 SSH agent: `pqcard-agent`, `SSH_AUTH_SOCK` | ⬜ next ([#1](https://github.com/gjolly/esp32s2-security-module/issues/1)) |
+| M3 key import + `pqcard` CLI | ⬜ planned ([#2](https://github.com/gjolly/esp32s2-security-module/issues/2)) |
+| M4 OpenSSH certificates, file signing, polish | ⬜ planned ([#3](https://github.com/gjolly/esp32s2-security-module/issues/3)) |
+| M5 PKCS#11 provider | ⬜ planned ([#4](https://github.com/gjolly/esp32s2-security-module/issues/4)) |
 
-**The default setup below consumes zero eFuse key slots.** This firmware disables Pico's automatic eFuse provisioning and its eFuse-based secure-boot commands. You can build, flash, generate keys, and sign using the default storage mode. If you want one hardware-backed storage root, read the optional setup section before generating OpenPGP keys.
+The pinned roadmap is issue
+[#6](https://github.com/gjolly/esp32s2-security-module/issues/6). The detailed
+design and APDU contract are in [`SPEC-PQCARD.md`](SPEC-PQCARD.md); the M1
+review and hardware results are in
+[`REVIEW-M1-FIXES.md`](REVIEW-M1-FIXES.md).
 
-## 1. Build on NixOS
+## Architecture
 
-You need a LOLIN S2 Mini, a USB-C data cable, and NixOS with `nix-shell` available. The first build needs internet access to fetch the pinned Pico OpenPGP checkout, its SDK submodule, and ESP-IDF v5.5 with its tools. Run the commands from this repository's root. The build downloads tools into the project and builds the image on your computer. [Pinned Pico OpenPGP build workflow](https://github.com/polhenarejos/pico-openpgp/blob/9b232765dc32859ff5ba59856aa13562be18e51c/workflows/autobuild.sh)
+```text
+  ssh / ssh-add / ssh-keygen -Y
+              |
+              | SSH agent protocol (Unix socket)
+              v
+        pqcard-agent          (M2; host, PC/SC)
+              |
+              | CCID APDU
+              v
+     ESP32-S2 firmware
+       PQC composite slots
+       encrypted key container
+```
+
+The card holds the keys and runs the ML-DSA/EdDSA/ECDSA primitives. The host
+agent handles the SSH wire formats. OpenSSH's own composite signer cannot be
+used directly because it expects the private key in host memory.
+
+## Current firmware (M1)
+
+- 8 composite key slots (`0x1020`–`0x1027`), independent of the OpenPGP suites.
+- ML-DSA-44/65/87 compiled in.
+- Classical components: Ed25519, Ed448, ECDSA P-256/P-384/P-521.
+- Generate, import, delete, get-public, and sign commands.
+- SSH composite construction:
+  `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)`.
+- ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA uses the
+  curve hash and returns fixed-width `r || s`.
+- Signing requires PW1; generate/import/delete require PW3.
+- Per-key BOOT-button approval, 30-second timeout, `0x6600` on timeout.
+- Encrypted key container; no private-key export operation.
+- OpenPGP signature counter and green LED signal on successful use.
+
+Hardware validation covered both SSH algorithms, OpenSSH `.pub`/SSHSIG
+verification, the largest response chaining, import, button success/timeout,
+persistence across reset/reflash, and delete.
+
+## Build and flash
+
+You need a LOLIN S2 Mini, a USB-C data cable, and NixOS with `nix-shell`.
 
 ```sh
 nix-shell
 OPENPGP_HMAC_KEY_ID= bash firmware/build.sh
 ```
 
-Continue in that Nix shell after the build succeeds.
-
-## 2. Inspect, back up, and flash
-
-1. Plug in the board. Hold **0 / BOOT**, tap **RESET**, then release **0** to enter ROM download mode.
-2. Run `ls -l /dev/ttyACM*` and identify the port that appeared. Substitute it below. The account running the commands needs access to that serial device.
-3. Load the project's ESP-IDF tools and read the eFuse summary. The `summary` command is read-only. Check `SECURE_BOOT_EN` and `SPI_BOOT_CRYPT_CNT`. If Secure Boot or flash encryption is active, stop here and use the board's existing update procedure. [Espressif eFuse summary](https://docs.espressif.com/projects/esptool/en/latest/esp32s2/espefuse/summary-cmd.html)
+The default build uses zero eFuse key slots and the software storage fallback.
+For the detailed flash and backup procedure, see
+[`docs/OPENPGP.md` section 2](docs/OPENPGP.md#2-inspect-back-up-and-flash).
+The short version is: enter ROM download mode with **0 / BOOT** + **RESET**,
+then use the generated flash args from `pico-openpgp/build`:
 
 ```sh
-export IDF_TOOLS_PATH="$PWD/.idf-tools"
-source ./esp-idf/export.sh
-port=/dev/ttyACM0  # substitute the board's ROM port
-python -m espefuse --chip esp32s2 --port "$port" summary
+cd pico-openpgp/build
+python -m esptool --chip esp32s2 --port /dev/ttyACM0 \
+  --before no_reset --after no_reset write_flash @flash_args
 ```
 
-If you want to preserve the board's current contents, back up the full flash first. The backup may contain private keys. The command creates a private directory for it under your home directory. [Espressif flash backup](https://docs.espressif.com/projects/esptool/en/latest/esp32s2/esptool/basic-commands.html#read-flash-contents-read-flash)
+Reset with **0 / BOOT** released. The board appears as a CCID reader with USB
+VID:PID `2e8a:10ff`. Enable PC/SC on NixOS if needed:
+
+```nix
+services.pcscd.enable = true;
+```
+
+Factory PINs are signing PIN `123456` and admin PIN `12345678`. Change them
+before real use. The OpenPGP KDF data object must remain disabled for the
+current host tooling, which is the factory default.
+
+## M1 bring-up tool
+
+The host needs a running PC/SC service and an exclusive reader connection.
 
 ```sh
-backup_dir=$(mktemp -d "$HOME/s2-mini-backup.XXXXXX")
-python -m esptool --chip esp32s2 --port "$port" --before no_reset --after no_reset \
-  read_flash 0 ALL "$backup_dir/flash.bin"
+nix-shell
+python3 host/pqc_card.py --reader "your reader name" status
+python3 host/pqc_card.py --reader "your reader name" \
+  keygen --slot 0 --alg ssh-mldsa44-ed25519
+python3 host/pqc_card.py --reader "your reader name" \
+  get --slot 0 --alg ssh-mldsa44-ed25519 > id_pqc.pub
+ssh-keygen -lf id_pqc.pub
 ```
 
-When you're ready to replace the board's installed firmware and partition table, re-enter ROM download mode and check the port again. Use the build's generated `flash_args`. The manual reset sequence avoids DTR/RTS toggling on the S2 Mini's native USB port.
+`get` and `keygen` print a standard base64 `.pub` line. `ssh-keygen -lf`
+accepts `ssh-mldsa44-ed25519` with stock OpenSSH 10.6+. For
+`ssh-mldsa87-p384`, use the patched build described below.
 
-```sh
-(
-  cd pico-openpgp/build &&
-  python -m esptool --chip esp32s2 --port "$port" --before no_reset --after no_reset \
-    write_flash @flash_args
-)
-```
-
-Wait for esptool to verify the flash writes. Then tap **RESET** with **0 / BOOT** released to start Pico OpenPGP. The board now uses USB CCID to appear as a smart-card reader. If you want to confirm the fuse state, re-enter ROM mode and repeat the read-only summary, then boot normally again.
-
-## 3. Generate keys and sign
-
-Open a fresh terminal in the project directory and run `nix-shell`. Use that shell for the rest of the guide. The ESP-IDF environment from the flash step selects a different Python that lacks `pyscard`.
-
-The host needs a running PC/SC service and a CCID driver that recognizes Pico's USB VID/PID `2e8a:10ff`. If PC/SC is disabled on NixOS, set `services.pcscd.enable = true;` in your NixOS configuration and apply it. If several readers are connected, add `--reader "exact reader name"` before the subcommand. Close any application holding the reader, including an active GnuPG smart-card session, so the client can open it exclusively. [Pico OpenPGP driver notes](https://github.com/polhenarejos/pico-openpgp/blob/9b232765dc32859ff5ba59856aa13562be18e51c/README.md)
-
-A factory-initialized card starts with signing PIN `123456` and admin PIN `12345678`. Change both before putting real credentials into use. Run `gpg --change-pin` with the card connected and follow the prompts. This client expects the card's OpenPGP KDF data object to be disabled, which is the factory default.
-
-```sh
-printf '%s\n' 'OpenPGP composite signature test' > message.txt
-python3 host/card.py --suite 30 provision suite30.pgp
-python3 host/card.py --suite 31 provision suite31.pgp
-python3 host/card.py --suite 30 sign suite30.pgp message.txt message.30.sig
-python3 host/card.py --suite 31 sign suite31.pgp message.txt message.31.sig
-```
-
-`provision` reads the existing public key or prompts for the admin PIN to generate a new key in an empty slot. It then uses the signing PIN to create a self-signed public certificate. `sign` checks the card's public key against that certificate before requesting a detached signature. Both private components stay on the card. The output filenames must be unused.
-
-## 4. Verify both suites
-
-Put the Bouncy Castle 1.87 `bcprov-jdk18on`, `bcpg-jdk18on`, and `bcutil-jdk18on` JARs in `host/lib/`. The Nix shell provides Java for this verifier. It checks each original signature, then alters each component separately and requires both altered signatures to fail. [Bouncy Castle Java 1.87](https://www.bouncycastle.org/resources/new-release-bouncy-castle-java-1-87/) · [Bouncy Castle downloads](https://www.bouncycastle.org/download/bouncy-castle-java/)
-
-```sh
-java -cp 'host/lib/*' host/VerifyComposite.java suite30.pgp message.30.sig message.txt
-java -cp 'host/lib/*' host/VerifyComposite.java suite31.pgp message.31.sig message.txt
-```
-
-To test persistence, reconnect the board and sign again with the same certificates and new signature filenames. GnuPG 2.5.24 can handle RSA-4096 through the standard authentication slot and gpg-agent. The composite signatures need a verifier that supports algorithms 30 and 31. [GnuPG 2.5.24 algorithm definitions](https://github.com/gpg/gnupg/blob/gnupg-2.5.24/common/openpgpdefs.h) · [gpg-agent SSH support](https://www.gnupg.org/documentation/manuals/gnupg/Agent-Options.html)
-
-## Optional hardware-backed storage root
-
-**Only provision an eFuse key if you deliberately want a permanent hardware-backed root.** The default workflow is sufficient for evaluating the firmware. It uses Pico's software fallback on a board without a legacy Pico storage root.
-
-- **Existing usable root.** Reuse the board's known `HMAC_UP` block if its key bytes are read- and write-protected and its purpose is write-protected. Record the block index. This consumes zero additional eFuse slots.
-- **New root.** Read all six `KEY_PURPOSE_n` values before making any change. If an `HMAC_UP` block exists and you cannot identify it, stop and identify it. If none exists and you choose to provision one, follow Espressif's procedure for a 32-byte `HMAC_UP` key using one explicit, confirmed blank and unprotected block. Keep the tool's normal confirmation and default protections. Read the summary afterward and record that index with the board. [Espressif burn-key documentation](https://docs.espressif.com/projects/esptool/en/latest/esp32s2/espefuse/burn-key-cmd.html)
-
-In the project Nix shell, build against the recorded index. Replace the example value with your board's index:
-
-```sh
-OPENPGP_HMAC_KEY_ID=2 bash firmware/build.sh
-```
-
-Flash that build using step 2. Use the same index on future builds for that board. The firmware checks the selected block's purpose and protections before opening card storage. If the check fails, startup stops. Both composite suites and RSA share the derived storage root. Select the root before generating OpenPGP keys, since changing it on an existing Pico installation requires a separate migration.
-
-## CCID command extension
-
-This firmware uses the OpenPGP AID and Pico's standard CCID, PIN, and response chaining. The suite ID is carried in P2 to address one of the two additional slots independently of the OpenPGP algorithm attribute for the standard signature slot. No import or vault export command addresses the composite slots.
-
-| INS / P1 / P2 | Input | Response |
-| --- | --- | --- |
-| `47 80 1E` or `47 80 1F` | `B6 00` and four-byte v6 creation timestamp | Public-key packet body |
-| `47 81 1E` or `47 81 1F` | `B6 00` | Stored public-key packet body |
-| `2A 9E 1E` or `2A 9E 1F` | SHA-512 digest | EdDSA signature followed by ML-DSA signature |
-
-The host uses short APDUs and GET RESPONSE to collect the large replies.
-
-## PQCARD SSH key slots (firmware M1)
-
-The same firmware also exposes the experimental SSH-composite key store described in `SPEC-PQCARD.md`. It is independent of OpenPGP suites 30/31 and does not implement an SSH agent yet.
-
-- Eight slots use FIDs `0x1020`–`0x1027`.
-- Levels 44, 65, and 87 are compiled in; classical Ed25519, Ed448, ECDSA P-256, P-384, and P-521 are accepted.
-- The card builds `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)` from the label stored with the key.
-- ML-DSA signs `m'` with `ctx = label`. EdDSA signs `m'` directly. ECDSA hashes `m'` with SHA-256/384/512 for P-256/384/521 and returns fixed-width `r || s`.
-- Generate/import/delete require PW3. Sign requires PW1. Per-key button approval defaults on; signing waits up to 30 seconds for BOOT and returns `6600` on timeout.
-- `PQC_SIGN` increments the OpenPGP signature counter and blinks the green LED after a successful private-key use, matching the OpenPGP path.
-- Import accepts only private material. The card derives both public keys and returns them, so the host can compare the result with the expected public key.
-
-| INS / P1 / P2 | Input | Response |
-| --- | --- | --- |
-| `70 00 00` | – | version, slot count, PW1/PW3 retries, supported levels |
-| `71 00 00` | – | repeated slot metadata, without public keys |
-| `72 01 slot` | descriptor | public components |
-| `72 02 slot` | descriptor and private material | public components |
-| `72 03 slot` | – | OK |
-| `72 04 slot` | – | public components |
-| `73 9E slot` | 64-byte SHA-512 digest | ML-DSA signature followed by classical signature |
-
-The import payload is `descriptor || mldsa_seed(32) || classical_priv_len(1) || classical_priv`, under 255 bytes for both SSH algorithms, so short APDUs suffice.
-
-The host-side encoders and tests for `m'`, SSH public keys, mpint handling, and signature blobs do not need a card:
+The host-side encoders and the composite message construction have unit tests
+that do not need a card:
 
 ```sh
 python3 host/test_pqc_encoding.py
 ```
 
-With a card attached, `host/pqc_card.py` can exercise status, list, generate, get-public, delete, and sign over PC/SC. `keygen` and `get` print a standard base64 `.pub` line. The tool cannot import yet; M3 implements import through the SSH agent. It is a bring-up tool, not the M2 SSH agent.
+This is a bring-up tool, not the final SSH agent. The agent in M2 takes over the
+`SSH_AUTH_SOCK` integration; import through `ssh-add` arrives in M3.
 
-`keygen --unsafe-no-button` stores a key that signs without user presence. It is a development-only escape hatch and prints a warning; leave it unset for normal use.
+## OpenSSH testing
 
-The firmware does not implement host-side SSH agent or PKCS#11 support in this milestone.
+`ssh-mldsa44-ed25519` is in stock OpenSSH 10.6+.
+
+`ssh-mldsa87-p384` is newer than the 10.6p2 release. Use a build containing
+commit `fc6f265302adcbf88c5b4273e9cc9f4e5f81ab94`, or the 10.6p2 backport:
+
+- <https://github.com/jemilsson/openssh-mldsa87-p384>
+
+The local development workspace keeps a patched build, a standalone `sshd`
+harness, and host keys in the sibling directory `../ssh-upstream/` (not
+committed to this repository). With a patched client:
+
+```sh
+ssh -Q key | grep -E 'mldsa44|mldsa87'
+ssh -o PubkeyAcceptedAlgorithms=+ssh-mldsa87-p384 user@host
+```
+
+On the server, add `PubkeyAcceptedAlgorithms +ssh-mldsa87-p384` to
+`sshd_config`.
+
+## Security notes
+
+- Private keys are generated on-card or imported once; there is no export
+  command.
+- Signing uses PW1 and, by default, waits for the BOOT button. Generate,
+  import, and delete use PW3.
+- PIN retries and the encrypted key container follow the existing Pico OpenPGP
+  storage design. See [`docs/OPENPGP.md`](docs/OPENPGP.md) for the optional HMAC
+  eFuse-backed storage root.
+- `keygen --unsafe-no-button` exists only for development and prints a warning.
+- This firmware has not been audited for production use.
+
+## Legacy OpenPGP mode
+
+The original OpenPGP card application, RFC 9980 suites 30/31, and RSA-4096
+authentication through gpg-agent remain available. Their build, key, and
+verification workflow is preserved in [`docs/OPENPGP.md`](docs/OPENPGP.md).
+
+The M1 button-timeout fix changed the shared button-wait helper used by both
+PQC and OpenPGP UIF. Regression coverage for suites 30/31 is tracked in
+[#5](https://github.com/gjolly/esp32s2-security-module/issues/5).
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `pqc_sign.c` / `pqc_sign.h` | SSH composite key slots and APDUs |
+| `composite_sign.c` / `composite_sign.h` | Legacy OpenPGP composite suites 30/31 |
+| `firmware/` | Pinned build and patch workflow |
+| `host/pqc_card.py` | M1 card bring-up tool |
+| `host/pqc_encoding.py` | SSH encoding helpers |
+| `host/test_pqc_encoding.py` | Host-side unit tests |
+| `SPEC-PQCARD.md` | Design and APDU contract |
+| `REVIEW-M1-FIXES.md` | M1 review and hardware results |
+| `docs/OPENPGP.md` | Legacy OpenPGP firmware guide |
+
+## Project tracking
+
+- [Roadmap issue #6](https://github.com/gjolly/esp32s2-security-module/issues/6)
+- [All issues](https://github.com/gjolly/esp32s2-security-module/issues)
+- Milestones: M2 SSH agent, M3 key import + CLI, M4 OpenSSH integration,
+  M5 PKCS#11.

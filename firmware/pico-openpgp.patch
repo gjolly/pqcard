@@ -237,6 +237,22 @@ index 4eb7a58..6267ae5 100644
  void signal_private_key_use(uint16_t uif_fid) {
  #ifndef ENABLE_EMULATION
      file_t *ef = file_search_by_fid(uif_fid, NULL, SPECIFY_ANY);
+@@ -486,6 +486,15 @@
+             file_put_data(ef, CONST_BYTE_ARRAY(def, sizeof(def)));
+         }
+     }
++#ifdef ENABLE_OPENPGP_COMPOSITE
++    if ((ef = file_search_by_fid(PQC_UIF_FID, NULL, SPECIFY_ANY))) {
++        if (!ef->data) {
++            printf("UIF PQC is empty. Initializing to default\r\n");
++            const uint8_t def[] = { 0x0, 0x20 };
++            file_put_data(ef, CONST_BYTE_ARRAY(def, sizeof(def)));
++        }
++    }
++#endif
+     if ((ef = file_search_by_fid(EF_KDF, NULL, SPECIFY_ANY))) {
+         if (!ef->data) {
+             printf("KDF is empty. Initializing to default\r\n");
 @@ -1959,6 +1971,12 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
  #define INS_TERMINATE_DF    0xE6
  #define INS_VERSION         0xF1

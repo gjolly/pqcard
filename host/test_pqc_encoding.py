@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Unit tests for the PQCARD SSH composite encoders."""
 
+import base64
 import hashlib
 import pathlib
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import pqc_card
 import pqc_encoding as pqc
 
 
@@ -145,6 +150,51 @@ class SshEncodingTests(unittest.TestCase):
         fingerprint = pqc.fingerprint(blob)
         self.assertTrue(fingerprint.startswith("SHA256:"))
         self.assertNotIn("=", fingerprint)
+
+
+class PublicKeyLineTests(unittest.TestCase):
+    @staticmethod
+    def public_response(algorithm):
+        alg = pqc.ALGORITHMS[algorithm]
+        ml = bytes((i * 7) & 0xFF for i in range(pqc.MLDSA_PUBLIC_SIZES[alg.level]))
+        classical = bytes((i * 3) & 0xFF for i in range(pqc.CLASSICAL_PUBLIC_SIZES[alg.classical]))
+        return (len(ml).to_bytes(2, "big") + ml
+                + len(classical).to_bytes(2, "big") + classical), ml, classical
+
+    def test_line_is_base64_ssh_public_key(self):
+        algorithm = "ssh-mldsa44-ed25519"
+        response, ml, classical = self.public_response(algorithm)
+        line = pqc_card.public_key_line(algorithm, response, "work key")
+        fields = line.split(" ")
+        self.assertEqual(fields[0], algorithm)
+        self.assertEqual(" ".join(fields[2:]), "work key")
+        blob = base64.b64decode(fields[1], validate=True)
+        self.assertEqual(blob, pqc.encode_public_key(algorithm, ml, classical))
+        self.assertNotEqual(fields[1], blob.hex())
+
+    def test_line_omits_empty_comment(self):
+        algorithm = "ssh-mldsa44-ed25519"
+        response, _, _ = self.public_response(algorithm)
+        line = pqc_card.public_key_line(algorithm, response)
+        self.assertEqual(len(line.split(" ")), 2)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not available")
+    def test_line_parses_with_ssh_keygen(self):
+        algorithm = "ssh-mldsa44-ed25519"
+        response, _, _ = self.public_response(algorithm)
+        line = pqc_card.public_key_line(algorithm, response, "test")
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "id_pqc.pub"
+            path.write_text(line + "\n", encoding="ascii")
+            result = subprocess.run(
+                ["ssh-keygen", "-lf", str(path)],
+                capture_output=True, text=True,
+            )
+        if result.returncode != 0 and (
+                "unknown key type" in result.stderr or "not a public key" in result.stderr):
+            self.skipTest("ssh-keygen does not support ssh-mldsa44-ed25519")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("MLDSA44-ED25519", result.stdout)
 
 
 if __name__ == "__main__":

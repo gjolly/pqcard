@@ -552,31 +552,12 @@ static int pqc_import(uint8_t slot, const uint8_t *data, size_t len) {
     }
     const uint8_t *supplied_private = data + offset;
     offset += supplied_private_len;
-    if (len - offset < 2) {
+    if (offset != len) {
         return SW_WRONG_DATA();
     }
-    uint16_t supplied_ml_public_len = get_uint16_be(data + offset);
-    offset += 2;
-    if (len - offset < supplied_ml_public_len) {
-        return SW_WRONG_DATA();
-    }
-    const uint8_t *supplied_ml_public = data + offset;
-    offset += supplied_ml_public_len;
-    if (len - offset < 2) {
-        return SW_WRONG_DATA();
-    }
-    uint16_t supplied_classical_public_len = get_uint16_be(data + offset);
-    offset += 2;
-    if (len - offset < supplied_classical_public_len || offset + supplied_classical_public_len != len) {
-        return SW_WRONG_DATA();
-    }
-    const uint8_t *supplied_classical_public = data + offset;
 
     const pqc_ml_t *ml = pqc_ml_from_level(descriptor.level);
     const pqc_classical_t *classical = pqc_classical_from_id(descriptor.classical);
-    if (supplied_ml_public_len != ml->public_key || supplied_classical_public_len != classical->public_key) {
-        return SW_WRONG_DATA();
-    }
 
     uint8_t seed[PQC_MLDSA_SEED_SIZE];
     memcpy(seed, seed_ptr, sizeof(seed));
@@ -602,14 +583,13 @@ static int pqc_import(uint8_t slot, const uint8_t *data, size_t len) {
         goto done;
     }
     rc = ml->keypair(ml_public, ml_secret, seed);
-    if (rc != 0 || memcmp(ml_public, supplied_ml_public, ml->public_key) != 0) {
+    if (rc != 0) {
         rc = SW_WRONG_DATA();
         goto done;
     }
     rc = pqc_classical_public(classical, classical_private, classical_private_len,
                               classical_public, &classical_public_len);
-    if (rc != PICOKEYS_OK || classical_public_len != supplied_classical_public_len ||
-            memcmp(classical_public, supplied_classical_public, classical_public_len) != 0) {
+    if (rc != PICOKEYS_OK) {
         rc = SW_WRONG_DATA();
         goto done;
     }
@@ -853,7 +833,8 @@ int cmd_pqc_sign(void) {
     free(private_record);
 
     if (rc != PICOKEYS_OK || ml_signature_len != ml->signature ||
-            classical_signature_len != classical->signature) {
+            classical_signature_len != classical->signature ||
+            inc_sig_count() != PICOKEYS_OK) {
         mbedtls_platform_zeroize(res_APDU, ml->signature + classical->signature);
         return SW_EXEC_ERROR();
     }

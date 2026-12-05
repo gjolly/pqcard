@@ -2,13 +2,15 @@
 """Exercise the PQCARD vendor APDUs over PC/SC.
 
 This is a firmware bring-up tool, not the SSH agent.  It can generate, list,
-read, delete, and sign with the SSH composite slots.  Import is intentionally
-left to the agent milestone because its request is larger than a short APDU.
+read, delete, and sign with the SSH composite slots.  Import is not implemented
+here; the SSH agent milestone (M3) performs it.  The slim PQC_KEY import request
+fits a short APDU, so no extended-APDU support is required.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
 import getpass
 import hashlib
@@ -109,10 +111,12 @@ def parse_public_response(data):
     return ml, classical
 
 
-def public_key_line(algorithm, public_response):
+def public_key_line(algorithm, public_response, comment=""):
     alg = pqc.ALGORITHMS[algorithm]
     ml, classical = parse_public_response(public_response)
-    return algorithm + " " + pqc.encode_public_key(alg, ml, classical).hex()
+    blob = pqc.encode_public_key(alg, ml, classical)
+    line = f"{algorithm} {base64.b64encode(blob).decode('ascii')}"
+    return f"{line} {comment}".rstrip()
 
 
 def descriptor(algorithm, comment, button):
@@ -136,7 +140,8 @@ def print_status(data):
     print("levels=" + ",".join(str(level) for level in data[5:5 + data[4]]))
 
 
-def print_list(data):
+def parse_list_records(data):
+    records = []
     offset = 0
     while offset < len(data):
         if len(data) - offset < 5:
@@ -153,18 +158,35 @@ def print_list(data):
             raise ValueError("truncated PQC_LIST comment")
         comment = data[offset:offset + comment_len]
         offset += comment_len
-        print(f"slot={slot} level={level} classical={classical} flags={flags:#04x} "
-              f"label={label.decode('ascii')} comment={comment.decode('utf-8', 'replace')}")
+        records.append({
+            "slot": slot,
+            "level": level,
+            "classical": classical,
+            "flags": flags,
+            "label": label.decode("ascii"),
+            "comment": comment.decode("utf-8", "replace"),
+        })
+    return records
+
+
+def print_list(data):
+    for record in parse_list_records(data):
+        print(f"slot={record['slot']} level={record['level']} "
+              f"classical={record['classical']} flags={record['flags']:#04x} "
+              f"label={record['label']} comment={record['comment']}")
 
 
 def command_keygen(connection, args):
     if not 0 <= args.slot < 8:
         raise ValueError("slot must be in 0..7")
+    if args.unsafe_no_button:
+        print("warning: --unsafe-no-button stores a key that signs without user presence",
+              file=sys.stderr)
     verify_pin(connection, 0x83)
     public_response = apdu(connection, PQC_INS_KEY, PQC_KEY_GENERATE, args.slot,
-                           descriptor(args.alg, args.comment, not args.no_button),
+                           descriptor(args.alg, args.comment, not args.unsafe_no_button),
                            response_size=4096)
-    print(public_key_line(args.alg, public_response))
+    print(public_key_line(args.alg, public_response, args.comment))
 
 
 def command_list(connection, args):
@@ -177,7 +199,13 @@ def command_get(connection, args):
         raise ValueError("slot must be in 0..7")
     public_response = apdu(connection, PQC_INS_KEY, PQC_KEY_GET_PUBLIC, args.slot,
                            response_size=4096)
-    print(public_key_line(args.alg, public_response))
+    comment = ""
+    for record in parse_list_records(
+            apdu(connection, PQC_INS_LIST, 0, 0, response_size=2048)):
+        if record["slot"] == args.slot:
+            comment = record["comment"]
+            break
+    print(public_key_line(args.alg, public_response, comment))
 
 
 def command_delete(connection, args):
@@ -222,7 +250,8 @@ def main():
     keygen.add_argument("--slot", type=int, required=True)
     keygen.add_argument("--alg", choices=pqc.ALGORITHMS, required=True)
     keygen.add_argument("--comment", default="pqcard")
-    keygen.add_argument("--no-button", action="store_true")
+    keygen.add_argument("--unsafe-no-button", action="store_true",
+                        help="store a key that signs without button approval (development only)")
     keygen.set_defaults(func=command_keygen)
 
     get = commands.add_parser("get", help="print an SSH public key line")

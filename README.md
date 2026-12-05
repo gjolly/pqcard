@@ -118,16 +118,20 @@ The same firmware also exposes the experimental SSH-composite key store describe
 - The card builds `m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)` from the label stored with the key.
 - ML-DSA signs `m'` with `ctx = label`. EdDSA signs `m'` directly. ECDSA hashes `m'` with SHA-256/384/512 for P-256/384/521 and returns fixed-width `r || s`.
 - Generate/import/delete require PW3. Sign requires PW1. Per-key button approval defaults on.
+- `PQC_SIGN` increments the OpenPGP signature counter and blinks the green LED after a successful private-key use, matching the OpenPGP path.
+- Import accepts only private material. The card derives both public keys and returns them, so the host can compare the result with the expected public key.
 
 | INS / P1 / P2 | Input | Response |
 | --- | --- | --- |
 | `70 00 00` | – | version, slot count, PW1/PW3 retries, supported levels |
 | `71 00 00` | – | repeated slot metadata, without public keys |
 | `72 01 slot` | descriptor | public components |
-| `72 02 slot` | descriptor and private/public components | public components |
+| `72 02 slot` | descriptor and private material | public components |
 | `72 03 slot` | – | OK |
 | `72 04 slot` | – | public components |
 | `73 9E slot` | 64-byte SHA-512 digest | ML-DSA signature followed by classical signature |
+
+The import payload is `descriptor || mldsa_seed(32) || classical_priv_len(1) || classical_priv`, under 255 bytes for both SSH algorithms, so short APDUs suffice.
 
 The host-side encoders and tests for `m'`, SSH public keys, mpint handling, and signature blobs do not need a card:
 
@@ -135,6 +139,8 @@ The host-side encoders and tests for `m'`, SSH public keys, mpint handling, and 
 python3 host/test_pqc_encoding.py
 ```
 
-With a card attached, `host/pqc_card.py` can exercise status, list, generate, get-public, delete, and sign over PC/SC. It is a bring-up tool, not the M2 SSH agent.
+With a card attached, `host/pqc_card.py` can exercise status, list, generate, get-public, delete, and sign over PC/SC. `keygen` and `get` print a standard base64 `.pub` line. The tool cannot import yet; M3 implements import through the SSH agent. It is a bring-up tool, not the M2 SSH agent.
+
+`keygen --unsafe-no-button` stores a key that signs without user presence. It is a development-only escape hatch and prints a warning; leave it unset for normal use.
 
 The firmware does not implement host-side SSH agent or PKCS#11 support in this milestone.

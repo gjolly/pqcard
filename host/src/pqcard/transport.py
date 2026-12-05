@@ -79,7 +79,7 @@ def connect_card(reader_name=None):
     except ModuleNotFoundError as error:
         if error.name == "smartcard":
             raise CardUnavailable(
-                "pyscard is missing; run nix-shell in the project directory"
+                "pyscard is missing; install pqcard with its runtime dependencies"
             ) from error
         raise
 

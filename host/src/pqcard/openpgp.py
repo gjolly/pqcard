@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from pqc_transport import CardStatus, apdu, open_card
+from .transport import CardStatus, apdu, open_card
 
 SUITES = {
     # EdDSA public bytes, ML-DSA public bytes, EdDSA signature, ML-DSA signature
@@ -118,7 +118,7 @@ def main():
     except ModuleNotFoundError as error:
         if error.name != "smartcard":
             raise
-        sys.exit("pyscard is missing. From a fresh terminal, run nix-shell in the project directory and retry.")
+        sys.exit("pyscard is missing; install pqcard with its runtime dependencies.")
 
     try:
         with open_card(args.reader) as connection:

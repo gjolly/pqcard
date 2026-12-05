@@ -111,11 +111,10 @@ current host tooling, which is the factory default.
 The host needs a running PC/SC service and an exclusive reader connection.
 
 ```sh
-nix-shell
-python3 host/pqc_card.py --reader "your reader name" status
-python3 host/pqc_card.py --reader "your reader name" \
+nix run .#pqcard -- --reader "your reader name" status
+nix run .#pqcard -- --reader "your reader name" \
   keygen --slot 0 --alg ssh-mldsa44-ed25519
-python3 host/pqc_card.py --reader "your reader name" \
+nix run .#pqcard -- --reader "your reader name" \
   get --slot 0 --alg ssh-mldsa44-ed25519 > id_pqc.pub
 ssh-keygen -lf id_pqc.pub
 ```
@@ -128,7 +127,9 @@ The host-side encoders and the composite message construction have unit tests
 that do not need a card:
 
 ```sh
-python3 host/test_pqc_encoding.py
+nix build .#default   # runs the test suite
+# or, outside Nix:
+uv run pytest
 ```
 
 This is a bring-up tool, not the final SSH agent. The agent in M2 takes over the
@@ -141,10 +142,10 @@ the standard SSH agent socket. The default is
 `$XDG_RUNTIME_DIR/pqcard/agent.sock` with mode `0600`:
 
 ```sh
-nix-shell
-python3 host/pqcard-agent --reader "your reader name"
-# or, from any terminal in the Nix shell:
-host/pqcard-agent
+nix run .#default -- --reader "your reader name"
+# or:
+nix build .#default
+./result/bin/pqcard-agent --reader "your reader name"
 
 export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pqcard/agent.sock"
 ssh-add -l
@@ -170,8 +171,9 @@ ssh-add -X   # unlock with the agent passphrase
 ssh-add -D   # hide identities in this agent session only
 ```
 
-`ssh-add -d`/`-D` never erase the card. Use `host/pqc_card.py delete --slot N`
-to erase a slot. Import through `ssh-add <private-key>` is M3 work; the agent
+`ssh-add -d`/`-D` never erase the card. Use
+`nix run .#pqcard -- --reader "your reader name" delete --slot N` to erase a
+slot. Import through `ssh-add <private-key>` is M3 work; the agent
 currently rejects `ADD_IDENTITY` instead of silently doing something unsafe.
 
 The agent is resilient to a missing card: it still starts, reports no
@@ -184,12 +186,12 @@ their names.
 The unit and host integration suites do not need a card:
 
 ```sh
-python3 host/test_pqc_encoding.py
-python3 host/test_pqc_agent.py
-python3 host/test_agent_integration.py
+nix build .#default   # runs the test suite
+# or, outside Nix:
+uv run pytest
 ```
 
-`test_agent_integration.py` starts the real Unix socket server, drives it with
+`tests/test_integration.py` starts the real Unix socket server, drives it with
 stock `ssh-add -l`/`-L`, and checks sign, lock/unlock, remove, restart, and
 stale-socket handling against a fake card backend. Hardware validation uses the
 same agent with a real card and the `sshd` harness described below.
@@ -244,13 +246,16 @@ PQC and OpenPGP UIF. Regression coverage for suites 30/31 is tracked in
 | `pqc_sign.c` / `pqc_sign.h` | SSH composite key slots and APDUs |
 | `composite_sign.c` / `composite_sign.h` | Legacy OpenPGP composite suites 30/31 |
 | `firmware/` | Pinned build and patch workflow |
-| `host/pqc_card.py` | M1 card bring-up tool |
-| `host/pqcard_agent.py` / `host/pqcard-agent` | M2 SSH agent |
-| `host/pqc_transport.py` | Shared PC/SC APDU and response helpers |
-| `host/pqc_encoding.py` | SSH encoding helpers |
-| `host/test_pqc_encoding.py` | Host-side encoding unit tests |
-| `host/test_pqc_agent.py` | Agent protocol/backend unit tests |
-| `host/test_agent_integration.py` | Agent socket + `ssh-add` integration tests |
+| `host/src/pqcard/bringup.py` | M1 card bring-up tool (`pqcard`) |
+| `host/src/pqcard/agent.py` | M2 SSH agent (`pqcard-agent`) |
+| `host/src/pqcard/openpgp.py` | OpenPGP provisioning tool (`pqcard-openpgp`) |
+| `host/src/pqcard/transport.py` | Shared PC/SC APDU and response helpers |
+| `host/src/pqcard/encoding.py` | SSH encoding helpers |
+| `host/tests/test_encoding.py` | Host-side encoding unit tests |
+| `host/tests/test_agent.py` | Agent protocol/backend unit tests |
+| `host/tests/test_integration.py` | Agent socket + `ssh-add` integration tests |
+| `host/pyproject.toml` | Python package and entry points |
+| `host/package.nix` / `flake.nix` | Nix package and flake output |
 | `SPEC-PQCARD.md` | Design and APDU contract |
 | `docs/M1-VALIDATION.md` | M1 hardware validation results |
 | `docs/M2-VALIDATION.md` | M2 SSH agent hardware validation results |

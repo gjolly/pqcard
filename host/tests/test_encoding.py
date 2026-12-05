@@ -6,14 +6,10 @@ import hashlib
 import pathlib
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-
-import pqc_card
-import pqc_encoding as pqc
+from pqcard import bringup, encoding as pqc
 
 
 def parse_string(blob, offset=0):
@@ -164,7 +160,7 @@ class PublicKeyLineTests(unittest.TestCase):
     def test_line_is_base64_ssh_public_key(self):
         algorithm = "ssh-mldsa44-ed25519"
         response, ml, classical = self.public_response(algorithm)
-        line = pqc_card.public_key_line(algorithm, response, "work key")
+        line = bringup.public_key_line(algorithm, response, "work key")
         fields = line.split(" ")
         self.assertEqual(fields[0], algorithm)
         self.assertEqual(" ".join(fields[2:]), "work key")
@@ -175,14 +171,14 @@ class PublicKeyLineTests(unittest.TestCase):
     def test_line_omits_empty_comment(self):
         algorithm = "ssh-mldsa44-ed25519"
         response, _, _ = self.public_response(algorithm)
-        line = pqc_card.public_key_line(algorithm, response)
+        line = bringup.public_key_line(algorithm, response)
         self.assertEqual(len(line.split(" ")), 2)
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not available")
     def test_line_parses_with_ssh_keygen(self):
         algorithm = "ssh-mldsa44-ed25519"
         response, _, _ = self.public_response(algorithm)
-        line = pqc_card.public_key_line(algorithm, response, "test")
+        line = bringup.public_key_line(algorithm, response, "test")
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "id_pqc.pub"
             path.write_text(line + "\n", encoding="ascii")

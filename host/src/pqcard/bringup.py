@@ -16,8 +16,8 @@ import hashlib
 import sys
 from pathlib import Path
 
-import pqc_encoding as pqc
-from pqc_transport import (
+from . import encoding as pqc
+from .transport import (
     CardStatus,
     apdu,
     open_card,
@@ -182,7 +182,7 @@ def main():
     except ModuleNotFoundError as error:
         if error.name != "smartcard":
             raise
-        sys.exit("pyscard is missing. Run nix-shell in the project directory and retry.")
+        sys.exit("pyscard is missing; install pqcard with its runtime dependencies.")
 
     try:
         with open_card(args.reader) as connection:

@@ -29,8 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-import pqc_encoding as pqc
-from pqc_transport import (
+from . import __version__, encoding as pqc
+from .transport import (
     CardStatus,
     CardUnavailable,
     apdu,
@@ -614,7 +614,7 @@ class Agent:
             if request in (SSH_AGENTC_REMOVE_ALL_IDENTITIES,):
                 return self._remove_all_identities(body)
             if request in (SSH_AGENTC_ADD_IDENTITY, SSH_AGENTC_ADD_ID_CONSTRAINED):
-                LOG.info("key import arrives in M3; use host/pqc_card.py keygen for now")
+                LOG.info("key import arrives in M3; use the pqcard bring-up tool keygen for now")
                 return bytes([SSH2_AGENT_FAILURE])
             if request == SSH_AGENTC_EXTENSION:
                 return bytes([SSH_AGENT_EXTENSION_FAILURE])
@@ -914,7 +914,9 @@ def build_parser() -> argparse.ArgumentParser:
         "-v", "--verbose", action="count", default=0,
         help="increase log verbosity",
     )
-    parser.add_argument("--version", action="version", version="pqcard-agent 0.2")
+    parser.add_argument(
+        "--version", action="version", version=f"pqcard-agent {__version__}"
+    )
     return parser
 
 

@@ -9,11 +9,8 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-
-import pqc_encoding as pqc
-import pqcard_agent as agent
-from pqc_transport import CardUnavailable
+from pqcard import agent, encoding as pqc
+from pqcard.transport import CardUnavailable
 
 
 # A valid uncompressed P-384 point.  ssh-add validates EC points while Ed25519
@@ -495,7 +492,7 @@ class CardBackendTests(unittest.TestCase):
             agent._systemd_ask_password = original
 
     def test_pinentry_protocol_ignores_greeting(self):
-        script = """#!/usr/bin/env python3
+        script = f"""#!{sys.executable}
 import sys
 print("OK Pleased to meet you", flush=True)
 for line in sys.stdin:
@@ -518,7 +515,7 @@ for line in sys.stdin:
         self.assertEqual(pin, b"123456")
 
     def test_pinentry_cancellation(self):
-        script = """#!/usr/bin/env python3
+        script = f"""#!{sys.executable}
 import sys
 print("OK Pleased to meet you", flush=True)
 for line in sys.stdin:

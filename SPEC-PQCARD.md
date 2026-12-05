@@ -3,7 +3,7 @@
 Status: draft  
 Target hardware: LOLIN S2 Mini (ESP32-S2), CCID over native USB  
 Base: this `openpgp/` tree (pico-openpgp + pico-keys-sdk + mldsa-native)  
-Related: `../clean/` (original serial ML-DSA-65 demo), `host/card.py`, `composite_sign.c`
+Related: `../clean/` (original serial ML-DSA-65 demo), `host/src/pqcard/openpgp.py`, `composite_sign.c`
 
 ## 1. Summary
 
@@ -81,7 +81,7 @@ Already present:
   - 30: ML-DSA-65 + Ed25519
   - 31: ML-DSA-87 + Ed448
 - ML-DSA-65/87 and Ed25519/Ed448 signing.
-- Host PC/SC helper (`host/card.py`) with short APDUs and GET RESPONSE.
+- Host PC/SC helper (`host/src/pqcard/openpgp.py`) with short APDUs and GET RESPONSE.
 - Pinned ESP-IDF 5.5, pico-openpgp, pico-keys-sdk, mldsa-native.
 
 Missing for this spec:
@@ -391,10 +391,11 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
 
 ### 7.1 Process and transport
 
-- Python 3.12 + `pyscard` for phase 1. The Nix shell already provides both.
+- Python 3.12 + `pyscard` for phase 1. The `host/` package provides both the
+  `pqcard-agent` and the bring-up tools; `nix build .#default` builds it.
 - One process owns the card in `SCARD_SHARE_EXCLUSIVE` mode.
-- Reuse the APDU/GET RESPONSE helper from `host/card.py`, factored into a
-  module.
+- Reuse the APDU/GET RESPONSE helper from `host/src/pqcard/openpgp.py`, factored
+  into a module.
 - Listen on a Unix socket, default
   `$XDG_RUNTIME_DIR/pqcard/agent.sock`, mode `0600`.
 - Control socket for the CLI, or a small JSON request/response protocol on a

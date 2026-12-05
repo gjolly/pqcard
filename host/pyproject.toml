@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pqcard"
+version = "0.2.0"
+description = "OpenSSH agent and host tools for the PQCARD composite ML-DSA smart card"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pyscard>=2.0"]
+
+[project.scripts]
+pqcard-agent = "pqcard.agent:main"
+pqcard = "pqcard.bringup:main"
+pqcard-openpgp = "pqcard.openpgp:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pqcard"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

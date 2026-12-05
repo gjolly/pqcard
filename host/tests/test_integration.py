@@ -16,15 +16,11 @@ import shutil
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-
-import pqc_encoding as pqc
-import pqcard_agent as agent
-from test_pqc_agent import FakeBackend, make_agent_key
+from pqcard import agent, encoding as pqc
+from .test_agent import FakeBackend, make_agent_key
 
 
 def agent_request(socket_path, payload):

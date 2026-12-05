@@ -60,7 +60,7 @@ Wait for esptool to verify the flash writes. Then tap **RESET** with **0 / BOOT*
 
 ## 3. Generate keys and sign
 
-Open a fresh terminal in the project directory and run `nix-shell`. Use that shell for the rest of the guide. The ESP-IDF environment from the flash step selects a different Python that lacks `pyscard`.
+Open a fresh terminal in the project directory. The commands below use `nix run .#pqcard-openpgp -- ...`. The Java verifier still needs `nix-shell` for `java`. The ESP-IDF environment from the flash step selects a different Python that lacks `pyscard`.
 
 The host needs a running PC/SC service and a CCID driver that recognizes Pico's USB VID/PID `2e8a:10ff`. If PC/SC is disabled on NixOS, set `services.pcscd.enable = true;` in your NixOS configuration and apply it. If several readers are connected, add `--reader "exact reader name"` before the subcommand. Close any application holding the reader, including an active GnuPG smart-card session, so the client can open it exclusively. [Pico OpenPGP driver notes](https://github.com/polhenarejos/pico-openpgp/blob/9b232765dc32859ff5ba59856aa13562be18e51c/README.md)
 
@@ -68,10 +68,10 @@ A factory-initialized card starts with signing PIN `123456` and admin PIN `12345
 
 ```sh
 printf '%s\n' 'OpenPGP composite signature test' > message.txt
-python3 host/card.py --suite 30 provision suite30.pgp
-python3 host/card.py --suite 31 provision suite31.pgp
-python3 host/card.py --suite 30 sign suite30.pgp message.txt message.30.sig
-python3 host/card.py --suite 31 sign suite31.pgp message.txt message.31.sig
+nix run .#pqcard-openpgp -- --suite 30 provision suite30.pgp
+nix run .#pqcard-openpgp -- --suite 31 provision suite31.pgp
+nix run .#pqcard-openpgp -- --suite 30 sign suite30.pgp message.txt message.30.sig
+nix run .#pqcard-openpgp -- --suite 31 sign suite31.pgp message.txt message.31.sig
 ```
 
 `provision` reads the existing public key or prompts for the admin PIN to generate a new key in an empty slot. It then uses the signing PIN to create a self-signed public certificate. `sign` checks the card's public key against that certificate before requesting a detached signature. Both private components stay on the card. The output filenames must be unused.
@@ -141,10 +141,12 @@ The import payload is `descriptor || mldsa_seed(32) || classical_priv_len(1) || 
 The host-side encoders and tests for `m'`, SSH public keys, mpint handling, and signature blobs do not need a card:
 
 ```sh
-python3 host/test_pqc_encoding.py
+nix build .#default   # runs the test suite
+# or, outside Nix:
+uv run pytest
 ```
 
-With a card attached, `host/pqc_card.py` can exercise status, list, generate, get-public, delete, and sign over PC/SC. `keygen` and `get` print a standard base64 `.pub` line. The tool cannot import yet; M3 implements import through the SSH agent. It is a bring-up tool, not the M2 SSH agent.
+With a card attached, `nix run .#pqcard -- ...` can exercise status, list, generate, get-public, delete, and sign over PC/SC. `keygen` and `get` print a standard base64 `.pub` line. The tool cannot import yet; M3 implements import through the SSH agent. It is a bring-up tool, not the M2 SSH agent.
 
 `keygen --unsafe-no-button` stores a key that signs without user presence. It is a development-only escape hatch and prints a warning; leave it unset for normal use.
 

@@ -3,7 +3,7 @@
 Status: passed  
 Board: LOLIN S2 Mini (ESP32-S2), CCID over native USB  
 Firmware: M1 image, commit `fd92c5c72ad46b9c8b30993398ea968814f0ea80`  
-Agent: `host/pqcard-agent` (M2)
+Agent: `pqcard-agent` (M2, `host/src/pqcard/agent.py`)
 
 The card kept its M1 keys in slots 0 and 1, so this validation also confirms
 that the agent consumes the existing slot format without firmware changes.
@@ -56,7 +56,7 @@ that the agent consumes the existing slot format without firmware changes.
 ## Notes
 
 - `ssh-add -D`/`-d` are session-only by design; erasing a slot remains
-  `host/pqc_card.py delete --slot N`.
+  `nix run .#pqcard -- --reader "your reader name" delete --slot N`.
 - `ADD_IDENTITY` is intentionally rejected in M2. Import through `ssh-add`
   belongs to M3.
 - The private key blobs are never read by the agent. Signing sends only
@@ -65,9 +65,9 @@ that the agent consumes the existing slot format without firmware changes.
 ## Test commands
 
 ```sh
-python3 host/test_pqc_encoding.py
-python3 host/test_pqc_agent.py
-python3 host/test_agent_integration.py
+nix build .#default   # runs the test suite
+# or, outside Nix:
+uv run pytest
 ```
 
 All host tests pass. With the patched OpenSSH build on `PATH`, the

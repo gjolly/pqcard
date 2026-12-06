@@ -60,10 +60,13 @@
 #define PQC_PUBLIC_CLASSICAL_LEN_OFFSET 2793u
 #define PQC_PUBLIC_CLASSICAL_OFFSET 2795u
 
+_Static_assert(MLDSA_PUBLICKEYBYTES(87) == PQC_MLDSA_PUBLIC_MAX, "PQC public bound matches ML-DSA-87");
 _Static_assert(USB_BUFFER_SIZE >= PQC_MAX_SIGNATURE_SIZE + 76u, "PQC signature does not fit the CCID buffer");
 _Static_assert(USB_BUFFER_SIZE >= PQC_MAX_PUBLIC_REPLY_SIZE + 76u, "PQC public key does not fit the CCID buffer");
-_Static_assert(PQC_PRIVATE_CLASSICAL_OFFSET + PQC_CLASSICAL_PRIVATE_MAX == PQC_PRIVATE_RECORD_SIZE, "private record layout");
-_Static_assert(PQC_PUBLIC_CLASSICAL_OFFSET + PQC_CLASSICAL_PUBLIC_MAX == PQC_PUBLIC_RECORD_SIZE, "public record layout");
+_Static_assert(PQC_PRIVATE_CLASSICAL_OFFSET + PQC_CLASSICAL_PRIVATE_MAX == PQC_PRIVATE_RECORD_SIZE,
+               "private record layout");
+_Static_assert(PQC_PUBLIC_CLASSICAL_OFFSET + PQC_CLASSICAL_PUBLIC_MAX == PQC_PUBLIC_RECORD_SIZE,
+               "public record layout");
 
 typedef struct {
     uint8_t level;
@@ -120,21 +123,19 @@ typedef struct {
 } pqc_private_view_t;
 
 static const pqc_ml_t pqc_ml[] = {
-    { 44, MBEDTLS_ECP_DP_NONE, MLDSA_SEEDBYTES, MLDSA_PUBLICKEYBYTES(44), MLDSA_SECRETKEYBYTES(44), MLDSA_BYTES(44),
-      mldsa44_keypair_internal, mldsa44_signature },
-    { 65, MBEDTLS_ECP_DP_NONE, MLDSA_SEEDBYTES, MLDSA_PUBLICKEYBYTES(65), MLDSA_SECRETKEYBYTES(65), MLDSA_BYTES(65),
-      mldsa65_keypair_internal, mldsa65_signature },
-    { 87, MBEDTLS_ECP_DP_NONE, MLDSA_SEEDBYTES, MLDSA_PUBLICKEYBYTES(87), MLDSA_SECRETKEYBYTES(87), MLDSA_BYTES(87),
-      mldsa87_keypair_internal, mldsa87_signature }
-};
+    {44, MBEDTLS_ECP_DP_NONE, MLDSA_SEEDBYTES, MLDSA_PUBLICKEYBYTES(44), MLDSA_SECRETKEYBYTES(44), MLDSA_BYTES(44),
+     mldsa44_keypair_internal, mldsa44_signature},
+    {65, MBEDTLS_ECP_DP_NONE, MLDSA_SEEDBYTES, MLDSA_PUBLICKEYBYTES(65), MLDSA_SECRETKEYBYTES(65), MLDSA_BYTES(65),
+     mldsa65_keypair_internal, mldsa65_signature},
+    {87, MBEDTLS_ECP_DP_NONE, MLDSA_SEEDBYTES, MLDSA_PUBLICKEYBYTES(87), MLDSA_SECRETKEYBYTES(87), MLDSA_BYTES(87),
+     mldsa87_keypair_internal, mldsa87_signature}};
 
 static const pqc_classical_t pqc_classical[] = {
-    { PQC_CLASSICAL_ED25519, MBEDTLS_ECP_DP_ED25519, true, MBEDTLS_MD_NONE, 32, 32, 64 },
-    { PQC_CLASSICAL_ED448, MBEDTLS_ECP_DP_ED448, true, MBEDTLS_MD_NONE, 57, 57, 114 },
-    { PQC_CLASSICAL_ECDSA_P256, MBEDTLS_ECP_DP_SECP256R1, false, MBEDTLS_MD_SHA256, 32, 65, 64 },
-    { PQC_CLASSICAL_ECDSA_P384, MBEDTLS_ECP_DP_SECP384R1, false, MBEDTLS_MD_SHA384, 48, 97, 96 },
-    { PQC_CLASSICAL_ECDSA_P521, MBEDTLS_ECP_DP_SECP521R1, false, MBEDTLS_MD_SHA512, 66, 133, 132 }
-};
+    {PQC_CLASSICAL_ED25519, MBEDTLS_ECP_DP_ED25519, true, MBEDTLS_MD_NONE, 32, 32, 64},
+    {PQC_CLASSICAL_ED448, MBEDTLS_ECP_DP_ED448, true, MBEDTLS_MD_NONE, 57, 57, 114},
+    {PQC_CLASSICAL_ECDSA_P256, MBEDTLS_ECP_DP_SECP256R1, false, MBEDTLS_MD_SHA256, 32, 65, 64},
+    {PQC_CLASSICAL_ECDSA_P384, MBEDTLS_ECP_DP_SECP384R1, false, MBEDTLS_MD_SHA384, 48, 97, 96},
+    {PQC_CLASSICAL_ECDSA_P521, MBEDTLS_ECP_DP_SECP521R1, false, MBEDTLS_MD_SHA512, 66, 133, 132}};
 
 static const pqc_ml_t *pqc_ml_from_level(uint8_t level) {
     for (size_t i = 0; i < sizeof(pqc_ml) / sizeof(pqc_ml[0]); i++) {
@@ -160,12 +161,10 @@ static bool pqc_classical_is_standalone(const pqc_classical_t *classical) {
     return classical && !classical->eddsa && classical->curve == MBEDTLS_ECP_DP_SECP521R1;
 }
 
-static bool pqc_standalone_label(const pqc_classical_t *classical, const uint8_t *label,
-                                 size_t label_len) {
+static bool pqc_standalone_label(const pqc_classical_t *classical, const uint8_t *label, size_t label_len) {
     const char *expected = PQC_STANDALONE_P521_LABEL;
     size_t expected_len = sizeof(PQC_STANDALONE_P521_LABEL) - 1u;
-    return pqc_classical_is_standalone(classical) &&
-           label_len == expected_len &&
+    return pqc_classical_is_standalone(classical) && label_len == expected_len &&
            memcmp(label, expected, expected_len) == 0;
 }
 
@@ -236,9 +235,8 @@ static int pqc_parse_descriptor(const uint8_t *data, size_t len, size_t *offset,
     pos += descriptor->comment_len;
 
     const pqc_classical_t *classical = pqc_classical_from_id(descriptor->classical);
-    if (!pqc_label_valid(descriptor->label, descriptor->label_len) ||
-            (descriptor->flags & ~PQC_FLAG_REQUIRE_BUTTON) ||
-            !classical) {
+    if (!pqc_label_valid(descriptor->label, descriptor->label_len) || (descriptor->flags & ~PQC_FLAG_REQUIRE_BUTTON) ||
+        !classical) {
         return PICOKEYS_WRONG_DATA;
     }
     if (descriptor->level == PQC_LEVEL_STANDALONE) {
@@ -269,9 +267,9 @@ static void pqc_private_record_build(const pqc_descriptor_t *descriptor, const u
     memcpy(record + PQC_PRIVATE_CLASSICAL_OFFSET, classical_private, classical_private_len);
 }
 
-static void pqc_public_record_build(const pqc_descriptor_t *descriptor, const uint8_t *ml_public,
-                                    size_t ml_public_len, const uint8_t *classical_public,
-                                    size_t classical_public_len, uint8_t record[PQC_PUBLIC_RECORD_SIZE]) {
+static void pqc_public_record_build(const pqc_descriptor_t *descriptor, const uint8_t *ml_public, size_t ml_public_len,
+                                    const uint8_t *classical_public, size_t classical_public_len,
+                                    uint8_t record[PQC_PUBLIC_RECORD_SIZE]) {
     memset(record, 0, PQC_PUBLIC_RECORD_SIZE);
     record[PQC_PUBLIC_VERSION_OFFSET] = PQC_RECORD_VERSION;
     record[PQC_PUBLIC_MODE_OFFSET] = pqc_record_mode(descriptor->level);
@@ -307,23 +305,21 @@ static int pqc_public_record_parse(const uint8_t *record, size_t record_len, pqc
     view->classical_public = record + PQC_PUBLIC_CLASSICAL_OFFSET;
 
     if (view->version != PQC_RECORD_VERSION ||
-            (view->mode != PQC_MODE_SSH_COMPOSITE && view->mode != PQC_MODE_SSH_ECDSA) ||
-            view->label_len == 0 || view->label_len > PQC_LABEL_MAX ||
-            view->comment_len > PQC_COMMENT_MAX ||
-            view->ml_public_len > MLDSA_PUBLICKEYBYTES(87) ||
-            view->classical_public_len == 0 || view->classical_public_len > PQC_CLASSICAL_PUBLIC_MAX ||
-            !pqc_label_valid(view->label, view->label_len) ||
-            (view->flags & ~PQC_FLAG_REQUIRE_BUTTON)) {
+        (view->mode != PQC_MODE_SSH_COMPOSITE && view->mode != PQC_MODE_SSH_ECDSA) || view->label_len == 0 ||
+        view->label_len > PQC_LABEL_MAX || view->comment_len > PQC_COMMENT_MAX ||
+        view->ml_public_len > MLDSA_PUBLICKEYBYTES(87) || view->classical_public_len == 0 ||
+        view->classical_public_len > PQC_CLASSICAL_PUBLIC_MAX || !pqc_label_valid(view->label, view->label_len) ||
+        (view->flags & ~PQC_FLAG_REQUIRE_BUTTON)) {
         return PICOKEYS_WRONG_DATA;
     }
     const pqc_classical_t *classical = pqc_classical_from_id(view->classical);
     if (!classical || view->classical_public_len != classical->public_key ||
-            PQC_PUBLIC_CLASSICAL_OFFSET + view->classical_public_len > record_len) {
+        PQC_PUBLIC_CLASSICAL_OFFSET + view->classical_public_len > record_len) {
         return PICOKEYS_WRONG_DATA;
     }
     if (view->mode == PQC_MODE_SSH_ECDSA) {
         if (view->level != PQC_LEVEL_STANDALONE || view->ml_public_len != 0 ||
-                !pqc_standalone_label(classical, view->label, view->label_len)) {
+            !pqc_standalone_label(classical, view->label, view->label_len)) {
             return PICOKEYS_WRONG_DATA;
         }
     }
@@ -337,10 +333,9 @@ static int pqc_public_record_parse(const uint8_t *record, size_t record_len, pqc
 }
 
 static int pqc_private_record_parse(const uint8_t *record, size_t record_len, pqc_private_view_t *view) {
-    if (record_len != PQC_PRIVATE_RECORD_SIZE ||
-            record[PQC_PRIVATE_VERSION_OFFSET] != PQC_RECORD_VERSION ||
-            (record[PQC_PRIVATE_MODE_OFFSET] != PQC_MODE_SSH_COMPOSITE &&
-             record[PQC_PRIVATE_MODE_OFFSET] != PQC_MODE_SSH_ECDSA)) {
+    if (record_len != PQC_PRIVATE_RECORD_SIZE || record[PQC_PRIVATE_VERSION_OFFSET] != PQC_RECORD_VERSION ||
+        (record[PQC_PRIVATE_MODE_OFFSET] != PQC_MODE_SSH_COMPOSITE &&
+         record[PQC_PRIVATE_MODE_OFFSET] != PQC_MODE_SSH_ECDSA)) {
         return PICOKEYS_WRONG_DATA;
     }
     view->mode = record[PQC_PRIVATE_MODE_OFFSET];
@@ -353,16 +348,13 @@ static int pqc_private_record_parse(const uint8_t *record, size_t record_len, pq
     view->classical_private_len = record[PQC_PRIVATE_CLASSICAL_LEN_OFFSET];
     view->classical_private = record + PQC_PRIVATE_CLASSICAL_OFFSET;
     const pqc_classical_t *classical = pqc_classical_from_id(view->classical);
-    if (!pqc_label_valid(view->label, view->label_len) ||
-            (view->flags & ~PQC_FLAG_REQUIRE_BUTTON) ||
-            view->classical_private_len == 0 || view->classical_private_len > PQC_CLASSICAL_PRIVATE_MAX ||
-            !classical) {
+    if (!pqc_label_valid(view->label, view->label_len) || (view->flags & ~PQC_FLAG_REQUIRE_BUTTON) ||
+        view->classical_private_len == 0 || view->classical_private_len > PQC_CLASSICAL_PRIVATE_MAX || !classical) {
         return PICOKEYS_WRONG_DATA;
     }
     if (view->mode == PQC_MODE_SSH_ECDSA) {
-        if (view->level != PQC_LEVEL_STANDALONE ||
-                view->classical_private_len != classical->private_key ||
-                !pqc_standalone_label(classical, view->label, view->label_len)) {
+        if (view->level != PQC_LEVEL_STANDALONE || view->classical_private_len != classical->private_key ||
+            !pqc_standalone_label(classical, view->label, view->label_len)) {
             return PICOKEYS_WRONG_DATA;
         }
     }
@@ -372,8 +364,8 @@ static int pqc_private_record_parse(const uint8_t *record, size_t record_len, pq
     return PICOKEYS_OK;
 }
 
-static int pqc_normalize_classical_private(const pqc_classical_t *classical, const uint8_t *input,
-                                           size_t input_len, uint8_t *output, size_t *output_len) {
+static int pqc_normalize_classical_private(const pqc_classical_t *classical, const uint8_t *input, size_t input_len,
+                                           uint8_t *output, size_t *output_len) {
     if (classical->eddsa) {
         if (input_len != classical->private_key) {
             return PICOKEYS_WRONG_DATA;
@@ -420,8 +412,8 @@ static int pqc_classical_generate(const pqc_classical_t *classical, uint8_t *pri
     return PICOKEYS_EXEC_ERROR;
 }
 
-static int pqc_classical_public(const pqc_classical_t *classical, const uint8_t *private_key,
-                                size_t private_len, uint8_t *public_key, size_t *public_len) {
+static int pqc_classical_public(const pqc_classical_t *classical, const uint8_t *private_key, size_t private_len,
+                                uint8_t *public_key, size_t *public_len) {
     if (private_len != classical->private_key) {
         return PICOKEYS_WRONG_DATA;
     }
@@ -444,9 +436,8 @@ static int pqc_classical_public(const pqc_classical_t *classical, const uint8_t 
     return PICOKEYS_OK;
 }
 
-static int pqc_classical_sign(const pqc_classical_t *classical, const uint8_t *private_key,
-                              size_t private_len, const uint8_t *message, size_t message_len,
-                              uint8_t *signature, size_t *signature_len) {
+static int pqc_classical_sign(const pqc_classical_t *classical, const uint8_t *private_key, size_t private_len,
+                              const uint8_t *message, size_t message_len, uint8_t *signature, size_t *signature_len) {
     if (private_len != classical->private_key) {
         return PICOKEYS_WRONG_DATA;
     }
@@ -455,8 +446,8 @@ static int pqc_classical_sign(const pqc_classical_t *classical, const uint8_t *p
     int rc = mbedtls_ecp_read_key(classical->curve, &key, private_key, private_len);
 
     if (rc == 0 && classical->eddsa) {
-        rc = mbedtls_eddsa_write_signature(&key, message, message_len, signature, classical->signature,
-                                           signature_len, MBEDTLS_EDDSA_PURE, NULL, 0, pqc_random, NULL);
+        rc = mbedtls_eddsa_write_signature(&key, message, message_len, signature, classical->signature, signature_len,
+                                           MBEDTLS_EDDSA_PURE, NULL, 0, pqc_random, NULL);
     }
     else if (rc == 0) {
         uint8_t digest[64];
@@ -471,8 +462,8 @@ static int pqc_classical_sign(const pqc_classical_t *classical, const uint8_t *p
         mbedtls_mpi_init(&r);
         mbedtls_mpi_init(&s);
         if (rc == 0) {
-            rc = mbedtls_ecdsa_sign(&key.MBEDTLS_PRIVATE(grp), &r, &s, &key.MBEDTLS_PRIVATE(d),
-                                    digest, mbedtls_md_get_size(md), pqc_random, NULL);
+            rc = mbedtls_ecdsa_sign(&key.MBEDTLS_PRIVATE(grp), &r, &s, &key.MBEDTLS_PRIVATE(d), digest,
+                                    mbedtls_md_get_size(md), pqc_random, NULL);
         }
         if (rc == 0) {
             size_t part = (key.MBEDTLS_PRIVATE(grp).nbits + 7u) / 8u;
@@ -494,12 +485,11 @@ static int pqc_classical_sign(const pqc_classical_t *classical, const uint8_t *p
 }
 
 /* Standalone SSH ECDSA signs the already-computed SHA-512(data) digest. */
-static int pqc_classical_sign_digest(const pqc_classical_t *classical, const uint8_t *private_key,
-                                     size_t private_len, const uint8_t *digest, size_t digest_len,
-                                     uint8_t *signature, size_t *signature_len) {
+static int pqc_classical_sign_digest(const pqc_classical_t *classical, const uint8_t *private_key, size_t private_len,
+                                     const uint8_t *digest, size_t digest_len, uint8_t *signature,
+                                     size_t *signature_len) {
     const mbedtls_md_info_t *md = mbedtls_md_info_from_type(classical->hash);
-    if (classical->eddsa || private_len != classical->private_key || !md ||
-            digest_len != mbedtls_md_get_size(md)) {
+    if (classical->eddsa || private_len != classical->private_key || !md || digest_len != mbedtls_md_get_size(md)) {
         return PICOKEYS_WRONG_DATA;
     }
 
@@ -510,8 +500,8 @@ static int pqc_classical_sign_digest(const pqc_classical_t *classical, const uin
     mbedtls_mpi_init(&r);
     mbedtls_mpi_init(&s);
     if (rc == 0) {
-        rc = mbedtls_ecdsa_sign(&key.MBEDTLS_PRIVATE(grp), &r, &s, &key.MBEDTLS_PRIVATE(d),
-                                digest, digest_len, pqc_random, NULL);
+        rc = mbedtls_ecdsa_sign(&key.MBEDTLS_PRIVATE(grp), &r, &s, &key.MBEDTLS_PRIVATE(d), digest, digest_len,
+                                pqc_random, NULL);
     }
     if (rc == 0) {
         size_t part = (key.MBEDTLS_PRIVATE(grp).nbits + 7u) / 8u;
@@ -530,13 +520,10 @@ static int pqc_classical_sign_digest(const pqc_classical_t *classical, const uin
     return rc == 0 ? PICOKEYS_OK : PICOKEYS_EXEC_ERROR;
 }
 
-static int pqc_public_response(const uint8_t *ml_public, size_t ml_public_len,
-                               const uint8_t *classical_public, size_t classical_public_len) {
-    if (ml_public_len > MLDSA_PUBLICKEYBYTES(87) || classical_public_len > PQC_CLASSICAL_PUBLIC_MAX) {
-        return SW_EXEC_ERROR();
-    }
-    size_t size = 2u + ml_public_len + 2u + classical_public_len;
-    if (size > USB_BUFFER_SIZE) {
+static int pqc_public_response(const uint8_t *ml_public, size_t ml_public_len, const uint8_t *classical_public,
+                               size_t classical_public_len) {
+    size_t size = 0;
+    if (!pqc_public_response_size(ml_public_len, classical_public_len, USB_BUFFER_SIZE, &size)) {
         return SW_EXEC_ERROR();
     }
     put_uint16_be((uint16_t)ml_public_len, res_APDU);
@@ -578,7 +565,7 @@ static int pqc_generate(uint8_t slot, const uint8_t *data, size_t len) {
     size_t classical_private_len = 0;
     uint8_t classical_public[PQC_CLASSICAL_PUBLIC_MAX];
     size_t classical_public_len = 0;
-    uint8_t ml_public[MLDSA_PUBLICKEYBYTES(87)] = { 0 };
+    uint8_t ml_public[MLDSA_PUBLICKEYBYTES(87)] = {0};
     uint8_t *ml_secret = standalone ? NULL : malloc(ml->secret_key);
     uint8_t *private_record = malloc(PQC_PRIVATE_RECORD_SIZE);
     uint8_t *public_record = malloc(PQC_PUBLIC_RECORD_SIZE);
@@ -596,15 +583,15 @@ static int pqc_generate(uint8_t slot, const uint8_t *data, size_t len) {
             rc = ml->keypair(ml_public, ml_secret, seed);
         }
         if (rc == PICOKEYS_OK) {
-            rc = pqc_classical_public(classical, classical_private, classical_private_len,
-                                      classical_public, &classical_public_len);
+            rc = pqc_classical_public(classical, classical_private, classical_private_len, classical_public,
+                                      &classical_public_len);
         }
         if (rc == PICOKEYS_OK) {
             pqc_private_record_build(&descriptor, seed, classical_private, classical_private_len, private_record);
-            pqc_public_record_build(&descriptor, ml_public, ml_public_len,
-                                    classical_public, classical_public_len, public_record);
-            rc = openpgp_key_container_store(fid, private_record, PQC_PRIVATE_RECORD_SIZE,
-                                             public_record, PQC_PUBLIC_RECORD_SIZE, true);
+            pqc_public_record_build(&descriptor, ml_public, ml_public_len, classical_public, classical_public_len,
+                                    public_record);
+            rc = openpgp_key_container_store(fid, private_record, PQC_PRIVATE_RECORD_SIZE, public_record,
+                                             PQC_PUBLIC_RECORD_SIZE, true);
         }
     }
     if (rc == PICOKEYS_OK) {
@@ -658,7 +645,7 @@ static int pqc_import(uint8_t slot, const uint8_t *data, size_t len) {
     }
     uint8_t supplied_private_len = data[offset++];
     if (supplied_private_len == 0 || supplied_private_len > PQC_CLASSICAL_PRIVATE_MAX ||
-            len - offset < supplied_private_len) {
+        len - offset < supplied_private_len) {
         return SW_WRONG_DATA();
     }
     const uint8_t *supplied_private = data + offset;
@@ -684,7 +671,7 @@ static int pqc_import(uint8_t slot, const uint8_t *data, size_t len) {
     size_t classical_private_len = 0;
     uint8_t classical_public[PQC_CLASSICAL_PUBLIC_MAX];
     size_t classical_public_len = 0;
-    uint8_t ml_public[MLDSA_PUBLICKEYBYTES(87)] = { 0 };
+    uint8_t ml_public[MLDSA_PUBLICKEYBYTES(87)] = {0};
     uint8_t *ml_secret = standalone ? NULL : malloc(ml->secret_key);
     uint8_t *private_record = malloc(PQC_PRIVATE_RECORD_SIZE);
     uint8_t *public_record = malloc(PQC_PUBLIC_RECORD_SIZE);
@@ -695,8 +682,8 @@ static int pqc_import(uint8_t slot, const uint8_t *data, size_t len) {
         goto done;
     }
 
-    rc = pqc_normalize_classical_private(classical, supplied_private, supplied_private_len,
-                                         classical_private, &classical_private_len);
+    rc = pqc_normalize_classical_private(classical, supplied_private, supplied_private_len, classical_private,
+                                         &classical_private_len);
     if (rc != PICOKEYS_OK) {
         rc = SW_WRONG_DATA();
         goto done;
@@ -708,17 +695,17 @@ static int pqc_import(uint8_t slot, const uint8_t *data, size_t len) {
             goto done;
         }
     }
-    rc = pqc_classical_public(classical, classical_private, classical_private_len,
-                              classical_public, &classical_public_len);
+    rc = pqc_classical_public(classical, classical_private, classical_private_len, classical_public,
+                              &classical_public_len);
     if (rc != PICOKEYS_OK) {
         rc = SW_WRONG_DATA();
         goto done;
     }
     pqc_private_record_build(&descriptor, seed, classical_private, classical_private_len, private_record);
-    pqc_public_record_build(&descriptor, ml_public, ml_public_len,
-                            classical_public, classical_public_len, public_record);
-    rc = openpgp_key_container_store(fid, private_record, PQC_PRIVATE_RECORD_SIZE,
-                                     public_record, PQC_PUBLIC_RECORD_SIZE, true);
+    pqc_public_record_build(&descriptor, ml_public, ml_public_len, classical_public, classical_public_len,
+                            public_record);
+    rc = openpgp_key_container_store(fid, private_record, PQC_PRIVATE_RECORD_SIZE, public_record,
+                                     PQC_PUBLIC_RECORD_SIZE, true);
     if (rc != PICOKEYS_OK) {
         rc = SW_EXEC_ERROR();
         goto done;
@@ -763,8 +750,8 @@ static int pqc_get_public(uint8_t slot) {
     }
     pqc_public_view_t view;
     r = pqc_public_record_parse(record, output.len, &view);
-    int rc = r == PICOKEYS_OK ? pqc_public_response(view.ml_public, view.ml_public_len,
-                                                    view.classical_public, view.classical_public_len)
+    int rc = r == PICOKEYS_OK ? pqc_public_response(view.ml_public, view.ml_public_len, view.classical_public,
+                                                    view.classical_public_len)
                               : SW_EXEC_ERROR();
     free(record);
     return rc;
@@ -817,8 +804,7 @@ int cmd_pqc_list(void) {
     for (uint8_t slot = 0; slot < PQC_SLOT_COUNT; slot++) {
         uint16_t fid = (uint16_t)(PQC_FID_FIRST + slot);
         uint32_t size = 0;
-        if (openpgp_key_container_public_size(fid, &size) != PICOKEYS_OK ||
-                size != PQC_PUBLIC_RECORD_SIZE) {
+        if (openpgp_key_container_public_size(fid, &size) != PICOKEYS_OK || size != PQC_PUBLIC_RECORD_SIZE) {
             continue;
         }
         uint8_t *record = malloc(size);
@@ -828,12 +814,13 @@ int cmd_pqc_list(void) {
         byte_buffer_t body = BYTE_BUFFER(record, size);
         int r = openpgp_key_container_read_public(fid, &body);
         pqc_public_view_t view;
-        if (r == PICOKEYS_OK && body.len == size) {
-            r = pqc_public_record_parse(record, body.len, &view);
+        if (r == PICOKEYS_OK) {
+            r = body.len == size ? pqc_public_record_parse(record, body.len, &view) : PICOKEYS_WRONG_DATA;
         }
         if (r == PICOKEYS_OK) {
-            size_t record_size = 4u + 1u + view.label_len + 1u + view.comment_len;
-            if (output_size + record_size > USB_BUFFER_SIZE) {
+            size_t record_size = 0;
+            if (!pqc_list_record_size(view.label_len, view.comment_len, &record_size) ||
+                !pqc_output_has_room(output_size, record_size, USB_BUFFER_SIZE)) {
                 free(record);
                 res_APDU_size = 0;
                 return SW_EXEC_ERROR();
@@ -856,31 +843,31 @@ int cmd_pqc_list(void) {
 }
 
 int cmd_pqc_key(void) {
-    if (P2(apdu) >= PQC_SLOT_COUNT) {
+    if (!pqc_slot_in_range(P2(apdu))) {
         return SW_INCORRECT_P1P2();
     }
     switch (P1(apdu)) {
-        case 0x01:
-            return pqc_generate(P2(apdu), apdu.data, apdu.nc);
-        case 0x02:
-            return pqc_import(P2(apdu), apdu.data, apdu.nc);
-        case 0x03:
-            if (apdu.nc != 0) {
-                return SW_WRONG_LENGTH();
-            }
-            return pqc_delete(P2(apdu));
-        case 0x04:
-            if (apdu.nc != 0) {
-                return SW_WRONG_LENGTH();
-            }
-            return pqc_get_public(P2(apdu));
-        default:
-            return SW_INCORRECT_P1P2();
+    case 0x01:
+        return pqc_generate(P2(apdu), apdu.data, apdu.nc);
+    case 0x02:
+        return pqc_import(P2(apdu), apdu.data, apdu.nc);
+    case 0x03:
+        if (apdu.nc != 0) {
+            return SW_WRONG_LENGTH();
+        }
+        return pqc_delete(P2(apdu));
+    case 0x04:
+        if (apdu.nc != 0) {
+            return SW_WRONG_LENGTH();
+        }
+        return pqc_get_public(P2(apdu));
+    default:
+        return SW_INCORRECT_P1P2();
     }
 }
 
 int cmd_pqc_sign(void) {
-    if (P1(apdu) != 0x9e || P2(apdu) >= PQC_SLOT_COUNT) {
+    if (P1(apdu) != 0x9e || !pqc_slot_in_range(P2(apdu))) {
         return SW_INCORRECT_P1P2();
     }
     if (!has_pw1) {
@@ -929,13 +916,11 @@ int cmd_pqc_sign(void) {
 
     if (standalone) {
         size_t classical_signature_len = 0;
-        rc = pqc_classical_sign_digest(classical, private_view.classical_private,
-                                       private_view.classical_private_len, apdu.data, apdu.nc,
-                                       res_APDU, &classical_signature_len);
+        rc = pqc_classical_sign_digest(classical, private_view.classical_private, private_view.classical_private_len,
+                                       apdu.data, apdu.nc, res_APDU, &classical_signature_len);
         mbedtls_platform_zeroize(private_record, PQC_PRIVATE_RECORD_SIZE);
         free(private_record);
-        if (rc != PICOKEYS_OK || classical_signature_len != classical->signature ||
-                inc_sig_count() != PICOKEYS_OK) {
+        if (rc != PICOKEYS_OK || classical_signature_len != classical->signature || inc_sig_count() != PICOKEYS_OK) {
             mbedtls_platform_zeroize(res_APDU, classical->signature);
             return SW_EXEC_ERROR();
         }
@@ -959,13 +944,12 @@ int cmd_pqc_sign(void) {
     if (ml_secret) {
         rc = ml->keypair(ml_public, ml_secret, private_view.seed);
         if (rc == 0) {
-            rc = ml->sign(res_APDU, &ml_signature_len, mprime, mprime_len,
-                          private_view.label, private_view.label_len, ml_secret);
+            rc = ml->sign(res_APDU, &ml_signature_len, mprime, mprime_len, private_view.label, private_view.label_len,
+                          ml_secret);
         }
         if (rc == 0) {
-            rc = pqc_classical_sign(classical, private_view.classical_private,
-                                    private_view.classical_private_len, mprime, mprime_len,
-                                    res_APDU + ml_signature_len, &classical_signature_len);
+            rc = pqc_classical_sign(classical, private_view.classical_private, private_view.classical_private_len,
+                                    mprime, mprime_len, res_APDU + ml_signature_len, &classical_signature_len);
         }
     }
     if (ml_secret) {
@@ -976,9 +960,8 @@ int cmd_pqc_sign(void) {
     mbedtls_platform_zeroize(private_record, PQC_PRIVATE_RECORD_SIZE);
     free(private_record);
 
-    if (rc != PICOKEYS_OK || ml_signature_len != ml->signature ||
-            classical_signature_len != classical->signature ||
-            inc_sig_count() != PICOKEYS_OK) {
+    if (rc != PICOKEYS_OK || ml_signature_len != ml->signature || classical_signature_len != classical->signature ||
+        inc_sig_count() != PICOKEYS_OK) {
         mbedtls_platform_zeroize(res_APDU, ml->signature + classical->signature);
         return SW_EXEC_ERROR();
     }

@@ -478,15 +478,60 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 
 ## Development and tests
 
-The host-side encoders, import parsers, agent protocol, and composite message construction have unit tests that do not need a card:
+Run the complete no-hardware check suite before handing off a change:
 
 ```sh
-nix build .#default   # builds the package and runs the test suite
-# or, outside Nix:
-uv run pytest
+nix run .#check
 ```
 
-`tests/test_integration.py` starts the real Unix socket server, drives it with stock `ssh-add -l`/`-L`, and checks sign, lock/unlock, remove, restart, and stale-socket handling against a fake card backend. Hardware validation uses the same agent with a real card and the `sshd` harness described above.
+This is the canonical command. It runs Ruff (`check` and `format --check`),
+mypy with Python 3.10 as the target, the Python unit and stock-OpenSSH socket
+integration tests, clang-format, the CBMC APDU-arithmetic proof, clean
+software-storage and eFuse-backed ESP-IDF builds, strict GCC warnings, GCC
+`-fanalyzer`, and Espressif clang-tidy. It exits nonzero on any failure or new
+static-analysis finding.
+
+Targeted reruns:
+
+```sh
+nix run .#check -- host       # Python + C formatting + CBMC
+nix run .#check -- python     # Ruff, mypy, type-ignore policy, pytest
+nix run .#check -- lint       # Ruff and mypy only
+nix run .#check -- test       # pytest only
+nix run .#check -- firmware   # clean firmware builds and C analyzers
+nix run .#check -- cbmc
+nix run .#check -- format
+```
+
+The pinned tools come from `flake.lock`. If you prefer an interactive shell,
+use `nix develop` and then `./tools/check.sh [TARGET ...]`. The GitHub Actions
+workflow in `.github/workflows/checks.yml` runs the same `host` and `firmware`
+targets on pull requests and pushes to `main`.
+
+Existing upstream findings are tracked in
+`firmware/static-analysis-baseline.json`. The baseline is deliberately
+separate from ordinary checks; regenerate it only for genuinely pre-existing
+findings with `nix run .#check -- update-baseline`. New diagnostics, tool
+failures, or missing expected first-party files fail the gate. Python
+suppressions must use `# type: ignore[error-code]  # reason`; blanket ignores
+are rejected.
+
+CodeQL security-extended runs separately because results are uploaded from
+GitHub:
+
+```sh
+nix develop .#codeql --command python3 tools/codeql_check.py
+```
+
+`.github/workflows/codeql.yml` runs the same checks for Python and C/C++ on pull
+requests and pushes to `main`. The C/C++ database is created from the real
+firmware build and verifies that `pqc_sign.c` and the patched first-party
+translation units were extracted.
+
+`host/tests/test_integration.py` starts the real Unix socket server, drives it
+with stock `ssh-add -l`/`-L`, and checks sign, lock/unlock, remove, restart, and
+stale-socket handling against a fake card backend. Hardware validation uses the
+same agent with a real card and the `sshd` harness described above.
 
 ### Repository layout
 
@@ -512,6 +557,7 @@ uv run pytest
 - [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md): firmware and signing.
 - [`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md): SSH agent.
 - [`docs/M3-VALIDATION.md`](docs/M3-VALIDATION.md): import and CLI.
+- [`docs/STATIC-ANALYSIS.md`](docs/STATIC-ANALYSIS.md): local and CI checks, baseline and suppression policy.
 
 ## Project tracking
 

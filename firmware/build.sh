@@ -5,7 +5,9 @@ set -eo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 idf="$root/esp-idf"
 idf_tag=v5.5
+build_dir="${BUILD_DIR:-$root/pico-openpgp/build}"
 export IDF_TOOLS_PATH="$root/.idf-tools"
+export PQCARD_FORCE_STAGE="${PQCARD_FORCE_STAGE:-0}"
 
 bash "$root/firmware/prepare.sh"
 if [[ ! -d "$idf/.git" ]]; then
@@ -24,4 +26,5 @@ fi
 source "$idf/export.sh"
 
 cd "$root/pico-openpgp"
-idf.py -DIDF_TARGET=esp32s2 -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" build
+idf.py -B "$build_dir" -DIDF_TARGET=esp32s2 \
+    -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" build

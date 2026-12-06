@@ -3,6 +3,7 @@
 #define OPENPGP_PQC_SIGN_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* SSH composite key slots. */
@@ -37,8 +38,43 @@
 #define PQC_PUBLIC_RECORD_SIZE 2928u
 
 #define PQC_DIGEST_SIZE 64u
+#define PQC_MLDSA_PUBLIC_MAX 2592u
 #define PQC_MAX_SIGNATURE_SIZE (4627u + 133u)
-#define PQC_MAX_PUBLIC_REPLY_SIZE (2u + 2592u + 2u + PQC_CLASSICAL_PUBLIC_MAX)
+#define PQC_MAX_PUBLIC_REPLY_SIZE (2u + PQC_MLDSA_PUBLIC_MAX + 2u + PQC_CLASSICAL_PUBLIC_MAX)
+
+/* Shared, side-effect-free bounds arithmetic. These helpers are used by the
+ * APDU handlers below and by the CBMC harness, so the properties verified
+ * there are the properties the firmware actually executes. */
+static inline bool pqc_slot_in_range(uint8_t slot) {
+    return slot < PQC_SLOT_COUNT;
+}
+
+static inline bool pqc_public_response_size(size_t ml_public_len, size_t classical_public_len, size_t capacity,
+                                            size_t *size) {
+    if (ml_public_len > PQC_MLDSA_PUBLIC_MAX || classical_public_len > PQC_CLASSICAL_PUBLIC_MAX ||
+        ml_public_len > SIZE_MAX - 4u || classical_public_len > SIZE_MAX - ml_public_len - 4u) {
+        return false;
+    }
+    size_t total = 4u + ml_public_len + classical_public_len;
+    if (total > capacity) {
+        return false;
+    }
+    *size = total;
+    return true;
+}
+
+static inline bool pqc_list_record_size(size_t label_len, size_t comment_len, size_t *size) {
+    if (label_len > PQC_LABEL_MAX || comment_len > PQC_COMMENT_MAX || label_len > SIZE_MAX - 6u ||
+        comment_len > SIZE_MAX - label_len - 6u) {
+        return false;
+    }
+    *size = 6u + label_len + comment_len;
+    return true;
+}
+
+static inline bool pqc_output_has_room(size_t used, size_t record_size, size_t capacity) {
+    return record_size <= capacity && used <= capacity - record_size;
+}
 
 bool pqc_fid_supported(uint16_t fid);
 

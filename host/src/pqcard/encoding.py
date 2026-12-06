@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 from dataclasses import dataclass
+from typing import TypedDict
 
 COMPOSITE_PREFIX = b"CompositeAlgorithmSignatures2025"
 COMPOSITE_CONTEXT = b"\x00"
@@ -18,6 +19,17 @@ PQC_SLOT_COUNT = 8
 
 MLDSA_PUBLIC_SIZES = {44: 1312, 65: 1952, 87: 2592}
 MLDSA_SIGNATURE_SIZES = {44: 2420, 65: 3309, 87: 4627}
+
+
+class ListRecord(TypedDict):
+    """One compact record returned by ``PQC_LIST``."""
+
+    slot: int
+    level: int
+    classical: int
+    flags: int
+    label: str
+    comment: str
 
 
 @dataclass(frozen=True)
@@ -98,16 +110,13 @@ ALGORITHM_BY_COMPONENTS = {
 }
 
 
-def algorithm_for_record(record: dict) -> Algorithm | None:
+def algorithm_for_record(record: ListRecord) -> Algorithm | None:
     """Return the SSH algorithm for a ``PQC_LIST`` record, or ``None``."""
     name = ALGORITHM_BY_COMPONENTS.get((record["level"], record["classical"]))
     if name is None:
         return None
     algorithm = ALGORITHMS[name]
-    label = record["label"]
-    if isinstance(label, bytes):
-        label = label.decode("ascii", "replace")
-    if label != algorithm.label.decode("ascii"):
+    if record["label"] != algorithm.label.decode("ascii"):
         return None
     return algorithm
 
@@ -164,14 +173,17 @@ def _algorithm(algorithm: str | Algorithm) -> Algorithm:
     return ALGORITHMS[algorithm] if isinstance(algorithm, str) else algorithm
 
 
-def encode_public_key(algorithm: str | Algorithm, mldsa_public: bytes,
-                      classical_public: bytes) -> bytes:
+def encode_public_key(
+    algorithm: str | Algorithm, mldsa_public: bytes, classical_public: bytes
+) -> bytes:
     """Encode the SSH public-key blob for a supported algorithm."""
     alg = _algorithm(algorithm)
     mldsa_public = bytes(mldsa_public)
     classical_public = bytes(classical_public)
     if len(classical_public) != CLASSICAL_PUBLIC_SIZES[alg.classical]:
-        raise ValueError(f"{alg.classical} public key must be {CLASSICAL_PUBLIC_SIZES[alg.classical]} bytes")
+        raise ValueError(
+            f"{alg.classical} public key must be {CLASSICAL_PUBLIC_SIZES[alg.classical]} bytes"
+        )
     if len(classical_public) != alg.public_key_size:
         raise ValueError("algorithm/classical public-key size mismatch")
 
@@ -185,7 +197,9 @@ def encode_public_key(algorithm: str | Algorithm, mldsa_public: bytes,
         )
 
     if len(mldsa_public) != MLDSA_PUBLIC_SIZES[alg.level]:
-        raise ValueError(f"ML-DSA-{alg.level} public key must be {MLDSA_PUBLIC_SIZES[alg.level]} bytes")
+        raise ValueError(
+            f"ML-DSA-{alg.level} public key must be {MLDSA_PUBLIC_SIZES[alg.level]} bytes"
+        )
     if alg.classical == "ed25519":
         inner = mldsa_public + classical_public
     else:
@@ -194,14 +208,17 @@ def encode_public_key(algorithm: str | Algorithm, mldsa_public: bytes,
     return ssh_string(alg.name) + ssh_string(inner)
 
 
-def encode_signature(algorithm: str | Algorithm, mldsa_signature: bytes,
-                     classical_signature: bytes) -> bytes:
+def encode_signature(
+    algorithm: str | Algorithm, mldsa_signature: bytes, classical_signature: bytes
+) -> bytes:
     """Encode the SSH signature blob, ML-DSA first for composite keys."""
     alg = _algorithm(algorithm)
     mldsa_signature = bytes(mldsa_signature)
     classical_signature = bytes(classical_signature)
     if len(classical_signature) != CLASSICAL_SIGNATURE_SIZES[alg.classical]:
-        raise ValueError(f"{alg.classical} signature must be {CLASSICAL_SIGNATURE_SIZES[alg.classical]} bytes")
+        raise ValueError(
+            f"{alg.classical} signature must be {CLASSICAL_SIGNATURE_SIZES[alg.classical]} bytes"
+        )
 
     if alg.classical.startswith("p"):
         coordinate = CURVE_COORDINATE_SIZES[alg.classical]
@@ -219,7 +236,9 @@ def encode_signature(algorithm: str | Algorithm, mldsa_signature: bytes,
         return ssh_string(alg.name) + ssh_string(classical)
 
     if len(mldsa_signature) != MLDSA_SIGNATURE_SIZES[alg.level]:
-        raise ValueError(f"ML-DSA-{alg.level} signature must be {MLDSA_SIGNATURE_SIZES[alg.level]} bytes")
+        raise ValueError(
+            f"ML-DSA-{alg.level} signature must be {MLDSA_SIGNATURE_SIZES[alg.level]} bytes"
+        )
     return ssh_string(alg.name) + ssh_string(mldsa_signature + classical)
 
 

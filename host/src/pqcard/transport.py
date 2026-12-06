@@ -6,9 +6,35 @@ tests and the SSH agent's request handling can be exercised without pyscard.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from .encoding import ListRecord
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from smartcard.pcsc.PCSCReader import Connection
 
 AID = bytes.fromhex("d27600012401")
+
+
+@runtime_checkable
+class CardConnection(Protocol):
+    """The subset of a pyScard/pyscard connection used by PQCARD.
+
+    Both the real pyscard connection and the fake connection used by the host
+    tests implement this protocol. Keeping it explicit makes the card boundary
+    type-checkable without importing pyscard at module import time.
+    """
+
+    def transmit(self, command: Sequence[int], /) -> tuple[list[int], int, int]:
+        """Send one APDU, returning ``(data, sw1, sw2)``."""
+        ...
+
+    def disconnect(self) -> None:
+        """Release the PC/SC connection."""
+        ...
 
 
 class CardStatus(Exception):
@@ -30,7 +56,14 @@ class CardUnavailable(Exception):
     """The reader, card, or card application is not reachable."""
 
 
-def apdu(connection, ins, p1, p2, data=b"", response_size=0):
+def apdu(
+    connection: CardConnection,
+    ins: int,
+    p1: int,
+    p2: int,
+    data: bytes = b"",
+    response_size: int = 0,
+) -> bytes:
     """Send a short APDU and collect a chained response."""
     command = [0, ins, p1, p2]
     if data:
@@ -55,7 +88,7 @@ def apdu(connection, ins, p1, p2, data=b"", response_size=0):
         command = [0, 0xC0, 0, 0, min(remaining, sw2 or 256) % 256]
 
 
-def reader_names():
+def reader_names() -> list[str]:
     """Return the PC/SC reader names, or an empty list without pyscard."""
     try:
         from smartcard.System import readers
@@ -67,15 +100,15 @@ def reader_names():
         return []
 
 
-def connect_card(reader_name=None):
+def connect_card(reader_name: str | None = None) -> CardConnection:
     """Open an exclusive connection to the first PQCARD-compatible reader.
 
     ``reader_name`` selects an exact PC/SC reader.  Without it, readers are
     tried in order and the first one answering the OpenPGP AID is used.
     """
     try:
-        from smartcard.System import readers
         from smartcard.scard import SCARD_SHARE_EXCLUSIVE
+        from smartcard.System import readers
     except ModuleNotFoundError as error:
         if error.name == "smartcard":
             raise CardUnavailable(
@@ -100,9 +133,9 @@ def connect_card(reader_name=None):
     else:
         selected = list(available)
 
-    errors = []
+    errors: list[str] = []
     for reader in selected:
-        connection = None
+        connection: Connection | None = None
         try:
             connection = reader.createConnection()
             connection.connect(mode=SCARD_SHARE_EXCLUSIVE)
@@ -118,20 +151,17 @@ def connect_card(reader_name=None):
                 _safe_disconnect(connection)
 
     raise CardUnavailable(
-        "no PQCARD reader available"
-        + (f" ({'; '.join(errors)})" if errors else "")
+        "no PQCARD reader available" + (f" ({'; '.join(errors)})" if errors else "")
     )
 
 
-def _safe_disconnect(connection):
-    try:
+def _safe_disconnect(connection: CardConnection) -> None:
+    with suppress(Exception):
         connection.disconnect()
-    except Exception:
-        pass
 
 
 @contextmanager
-def open_card(reader_name=None):
+def open_card(reader_name: str | None = None) -> Iterator[CardConnection]:
     """Context manager around :func:`connect_card`."""
     connection = connect_card(reader_name)
     try:
@@ -140,47 +170,49 @@ def open_card(reader_name=None):
         _safe_disconnect(connection)
 
 
-def parse_public_response(data):
+def parse_public_response(data: bytes) -> tuple[bytes, bytes]:
     """Split ``PQC_KEY get-public`` into the ML-DSA and classical keys."""
     if len(data) < 4:
         raise ValueError("truncated public response")
     ml_len = int.from_bytes(data[:2], "big")
-    ml = data[2:2 + ml_len]
+    ml = data[2 : 2 + ml_len]
     offset = 2 + ml_len
     if len(data) < offset + 2:
         raise ValueError("truncated classical public length")
-    classical_len = int.from_bytes(data[offset:offset + 2], "big")
-    classical = data[offset + 2:offset + 2 + classical_len]
+    classical_len = int.from_bytes(data[offset : offset + 2], "big")
+    classical = data[offset + 2 : offset + 2 + classical_len]
     if len(classical) != classical_len or offset + 2 + classical_len != len(data):
         raise ValueError("invalid public response")
     return ml, classical
 
 
-def parse_list_records(data):
+def parse_list_records(data: bytes) -> list[ListRecord]:
     """Parse the compact records returned by ``PQC_LIST``."""
-    records = []
+    records: list[ListRecord] = []
     offset = 0
     while offset < len(data):
         if len(data) - offset < 5:
             raise ValueError("truncated PQC_LIST record")
-        slot, level, classical, flags, label_len = data[offset:offset + 5]
+        slot, level, classical, flags, label_len = data[offset : offset + 5]
         offset += 5
         if len(data) - offset < label_len + 1:
             raise ValueError("truncated PQC_LIST label")
-        label = data[offset:offset + label_len]
+        label = data[offset : offset + label_len]
         offset += label_len
         comment_len = data[offset]
         offset += 1
         if len(data) - offset < comment_len:
             raise ValueError("truncated PQC_LIST comment")
-        comment = data[offset:offset + comment_len]
+        comment = data[offset : offset + comment_len]
         offset += comment_len
-        records.append({
-            "slot": slot,
-            "level": level,
-            "classical": classical,
-            "flags": flags,
-            "label": label.decode("ascii", "replace"),
-            "comment": comment.decode("utf-8", "replace"),
-        })
+        records.append(
+            ListRecord(
+                slot=slot,
+                level=level,
+                classical=classical,
+                flags=flags,
+                label=label.decode("ascii", "replace"),
+                comment=comment.decode("utf-8", "replace"),
+            )
+        )
     return records

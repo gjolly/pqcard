@@ -40,11 +40,15 @@ apply_patch() {
 apply_patch "$source_tree/pico-keys-sdk" "$root/firmware/sdk.patch"
 apply_patch "$source_tree/pico-keys-sdk" "$root/firmware/sdk-efuse.patch"
 apply_patch "$source_tree" "$root/firmware/pico-openpgp.patch"
-for file in pqc_sign.c pqc_sign.h; do
+for file in pqc_sign.c pqc_sign.h composite_sign.c composite_sign.h; do
+    [[ -e "$root/$file" ]] || continue
     dest="$source_tree/src/openpgp/$file"
     if [[ -e "$dest" ]] && ! cmp -s "$root/$file" "$dest"; then
-        echo "Staged source differs from $root/$file at $dest" >&2
-        exit 1
+        if [[ "${PQCARD_FORCE_STAGE:-0}" != "1" ]]; then
+            echo "Staged source differs from $root/$file at $dest" >&2
+            echo "Set PQCARD_FORCE_STAGE=1 to refresh the staged copy." >&2
+            exit 1
+        fi
     fi
     cp "$root/$file" "$dest"
 done

@@ -12,25 +12,71 @@ The firmware lives in `pqc_sign.c` / `pqc_sign.h` and is copied into
 `pico-openpgp/src/openpgp/` by `firmware/prepare.sh`. The host tools are in
 `host/src/pqcard/`.
 
-## Build and host tests
+## Local checks (run before handing off)
 
-Run these yourself unless the task specifically requires hardware:
+The canonical no-hardware command is:
 
 ```sh
-# Host tests (no card or pyscard needed)
-cd host
-PYTHONPATH=src python3 -m unittest discover -s tests -t . -v
+nix run .#check
+```
 
-# Firmware build
-cd ..
+It runs the Python suite (Ruff, mypy, unit and stock-OpenSSH socket tests), C
+formatting, the CBMC APDU-arithmetic proof, clean software-storage and
+eFuse-backed firmware builds, GCC strict warnings, GCC `-fanalyzer`, and
+Espressif clang-tidy. Any failed check exits nonzero.
+
+Targeted reruns:
+
+```sh
+nix run .#check -- host       # Python + formatting + CBMC
+nix run .#check -- python     # Ruff, mypy, type-ignore policy, pytest
+nix run .#check -- lint       # Ruff and mypy only
+nix run .#check -- test       # pytest only
+nix run .#check -- firmware   # clean builds and C analyzers
+nix run .#check -- firmware-build  # builds only (used by CodeQL)
+nix run .#check -- cbmc
+nix run .#check -- format
+```
+
+If Nix is not available, use the pinned development environment directly with
+`nix develop --command ./tools/check.sh [TARGET ...]`; do not substitute
+unpinned system tools.
+
+### Baseline and suppression policy
+
+- Existing findings live in `firmware/static-analysis-baseline.json`. New
+  diagnostics, tool failures, and missing expected first-party coverage fail
+  the gate.
+- Regenerate the baseline only when a finding is genuinely pre-existing and
+  upstream (or explicitly accepted), using the separate command
+  `nix run .#check -- update-baseline`. Never update it to hide a finding in
+  code introduced by the current change.
+- Baseline fingerprints are stable across line shifts (logical file, tool,
+  check, and normalized message). Stale entries are reported so they can be
+  pruned deliberately.
+- Python suppressions use `# type: ignore[error-code]  # reason`; blanket
+  ignores are rejected by `tools/check_type_ignores.py`. C suppressions use a
+  narrow `NOLINT(check)` with a reason and are reviewed like code.
+- Keep formatting-only edits (Ruff format, clang-format) separate from
+  functional changes where practical.
+
+CodeQL is a separate invocation because the local suite cannot upload results:
+`nix develop .#codeql --command python3 tools/codeql_check.py` (or
+`--skip-python` / `--skip-cpp`). GitHub runs the same security-extended queries
+in `.github/workflows/codeql.yml` on pull requests and pushes to `main`.
+
+### Firmware build
+
+```sh
 nix-shell   # then, inside the shell:
 OPENPGP_HMAC_KEY_ID= bash firmware/build.sh
 ```
 
-If `nix-shell --run ...` is unavailable in the current environment, use the
-CMake/Ninja build tree that `firmware/build.sh` already configured, with the
-toolchain paths it generated. Do not hardcode Nix store paths in repository
-files; they change between environments.
+`firmware/build.sh` accepts `BUILD_DIR` for a separate build directory and
+`OPENPGP_HMAC_KEY_ID=0` for the eFuse-backed configuration. If
+`nix-shell --run ...` is unavailable, use the CMake/Ninja build tree that
+`firmware/build.sh` configured, with the paths it generated. Do not hardcode
+Nix store paths in repository files; they change between environments.
 
 ## Hardware testing
 

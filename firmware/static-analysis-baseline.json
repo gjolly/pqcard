@@ -1,0 +1,325 @@
+{
+  "entries": [
+    {
+      "check": "conversion",
+      "context": "aad[ENCRYPTED_KEY_MAGIC_SIZE + 1] = fid & 0xff;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "00b62efe4d4e17db00e03b13",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU_size += mbedtls_mpi_size(&rsa->E);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "05e9ff569890d16a1d243e4c",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "cast-qual",
+      "context": ".type = FILE_TYPE_WORKING_EF, .data = (uint8_t *) openpgp_aid_full,",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/files.c",
+      "fingerprint": "06b32f97ce28e097b8bcd68d",
+      "message": "cast discards 'const' qualifier from pointer target type",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "readability-else-after-return",
+      "context": "else if (ALGORITHM_ATTR_MATCH(algorithm_attr_p256r1)) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "102048f088143d461a697b09",
+      "message": "do not use 'else' after 'return'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = openpgp_reset_code_deactivate()) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "14f7e6ddde1ac93f0c2083b3",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = load_dek()) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "1ddfc82a600735376672b368",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "conversion",
+      "context": "retries_len = MAX(file_get_size(ef), retries_len);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "1e38f936fe9a43c0faad0f78",
+      "message": "conversion from 'long unsigned int' to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = file_put_data(ef_dek_pw, CONST_BYTE_ARRAY(ef_data, sizeof(ef_data)))) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "2619ec698c2ea0a1dcbd7c8a",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "cast-qual",
+      "context": "uint8_t *d = (uint8_t *) data, *end = d + data_len, *hsh = NULL;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "2ed71866d4db118d7acd4bf6",
+      "message": "cast discards 'const' qualifier from pointer target type",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = openpgp_kdf_snapshot_open(&snapshot)) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "51cf74e0719bec2ca4d6a5da",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = openpgp_kdf_reseed_pin(EF_PW1, pw1, pw1_len, session_pw1_new)) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "606bb86c64bb522dcc6f7fde",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "conversion",
+      "context": "uint16_t status_len = MIN(file_get_size(pw_status), sizeof(p));",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "62d4d97b154431f115f09902",
+      "message": "conversion from 'long unsigned int' to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU[res_APDU_size++] = ((heap_left >> 24) & 0xff);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "65731d6112441e7c3646d802",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "cast-qual",
+      "context": "memset((uint8_t *) data + data_len, 0, key_size - data_len);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "6e4189a6d9f7964b0528eba3",
+      "message": "cast discards 'const' qualifier from pointer target type",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = file_put_data(ef_dek, CONST_BYTE_ARRAY(old_data, sizeof(old_data)))) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "6f4a9ae88c9c28fa10d1a6e6",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = file_put_data(kdf, CONST_BYTE_ARRAY(data, len))) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "7a74081790cd03fc8955ffa0",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "cast-qual",
+      "context": "file_put_data((file_t *)pin, CONST_BYTE_ARRAY(pin_data, sizeof(pin_data)));",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "7aa544630cf4ddea098ddf92",
+      "message": "cast discards 'const' qualifier from pointer target type",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU_size += mbedtls_mpi_size(&rsa->N);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "7b89e3dbc3c61d690460fca4",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "aad[ENCRYPTED_KEY_MAGIC_SIZE] = fid >> 8;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "86bc330d8235307fc80fae78",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "snapshot->len = snapshot->present ? file_get_size(file) : 0;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "8be5dab7ef5536c82879baa8",
+      "message": "conversion from 'long unsigned int' to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "uint8_t fid_data[2] = { fid >> 8, fid & 0xff };",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "92096e1aeed15c8da14d0d6e",
+      "message": "conversion from 'int' to 'unsigned char' may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "verifier[0] = factory_pin_len;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "935db50b542ba8b4e7bd9724",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if (len != sizeof(openpgp_kdf_off) && (r = openpgp_adminless_begin_kdf_migration()) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "957ad49a363d703112510704",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU_size += plen;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "9f5688b7b402811d4fa0e03d",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "put_uint16_be(mbedtls_mpi_size(&rsa->N), res_APDU + res_APDU_size); res_APDU_size += 2;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "a288211bc80f13fa44cc95dc",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "uint16_t status_len = file_get_size(pw_status);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "a6519a8767a9d085ed26b018",
+      "message": "conversion from 'uint32_t' {aka 'long unsigned int'} to 'uint16_t' {aka 'short unsigned int'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "pin_data[0] = len;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "ad0a87f6ef829fc6078cafe0",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU[res_APDU_size++] = plen + (plen >= 128 ? 3 : 2);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "aff6c9f306d3c85955f10eef",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU[res_APDU_size++] = plen;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "c5b15c95318c880a1944bbb5",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = openpgp_kdf_reseed_pin(EF_PW3, pw3, pw3_len, session_pw3_new)) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "c96666207cbfb6a4dbd751ad",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "cast-qual",
+      "context": "hsh = (uint8_t *) data;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "c9d1eab3bc53371a04f0d2d1",
+      "message": "cast discards 'const' qualifier from pointer target type",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "cast-qual",
+      "context": "currentDF = (file_t *) MF;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "ca228c36dab85f8ea038e3d6",
+      "message": "cast discards 'const' qualifier from pointer target type",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU[res_APDU_size++] = ((heap_left >> 8) & 0xff);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "d0b6f8405fb6a171ed7e85be",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "verifier[0] = value_len;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "d398e34194ae866ff3e2e973",
+      "message": "conversion from 'size_t' {aka 'unsigned int'} to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "readability-else-after-return",
+      "context": "else {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "d583c60dd2934cccb9c19b04",
+      "message": "do not use 'else' after 'return'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "-Wanalyzer-null-argument",
+      "context": "memcpy(output, stored, stored_len);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "e9dd9a7aa51c56260089ab89",
+      "message": "use of NULL where non-null expected",
+      "tool": "gcc-analyzer"
+    },
+    {
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "context": "if ((r = encrypt_with_aad(pin_sp, CONST_BYTE_ARRAY(dek, DEK_SIZE), PIN_KDF_DEFAULT_VERSION, ef_data + 1)) != PICOKEYS_OK) {",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "eafd53e4e2d1146748cea1bc",
+      "message": "Although the value stored to 'r' is used in the enclosing expression, the value is never actually read from 'r'",
+      "tool": "clang-tidy"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU[res_APDU_size++] = ((heap_left >> 0) & 0xff);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "ed8cda2b4860bca30c0e395a",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "res_APDU[res_APDU_size++] = ((heap_left >> 16) & 0xff);",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
+      "fingerprint": "fc9f704ce15f2bab065ca0aa",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    },
+    {
+      "check": "conversion",
+      "context": "uint8_t prefix = fid >> 8;",
+      "file": "firmware/pico-openpgp.patch::src/openpgp/key_container.c",
+      "fingerprint": "fea306bad81cbb524e954f22",
+      "message": "conversion from 'int' to 'uint8_t' {aka 'unsigned char'} may change value",
+      "tool": "gcc-strict"
+    }
+  ],
+  "version": 1
+}

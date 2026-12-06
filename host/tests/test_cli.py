@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for the pqcard management CLI without PC/SC hardware."""
 
 from __future__ import annotations
@@ -10,58 +9,90 @@ import io
 import pathlib
 import tempfile
 import unittest
+from typing import TYPE_CHECKING
 from unittest import mock
 
-from pqcard import bringup, encoding as pqc, keyfile
+from pqcard import bringup, keyfile
+from pqcard import encoding as pqc
+
+from .support import TypedTestCase
 from .test_agent import FakeConnection, list_record, public_response
 from .test_keyfile import ed25519_import_key, private_key_file
 
+if TYPE_CHECKING:
+    from pqcard.transport import CardConnection
 
-def make_record(key, comment=b"laptop", slot=0):
+
+def make_record(
+    key: keyfile.ImportKey, comment: bytes = b"laptop", slot: int = 0
+) -> bytes:
     return list_record(
-        slot, key.algorithm.level,
-        pqc.CLASSICAL_IDS[key.algorithm.classical], 1,
-        key.algorithm.label, comment,
+        slot,
+        key.algorithm.level,
+        pqc.CLASSICAL_IDS[key.algorithm.classical],
+        1,
+        key.algorithm.label,
+        comment,
     )
 
 
-class DescriptorTests(unittest.TestCase):
-    def test_canonical_label(self):
-        payload = bringup.descriptor(
-            "ssh-mldsa44-ed25519", "laptop", True
+def no_verify(connection: CardConnection, reference: int) -> None:
+    del connection, reference
+
+
+class DescriptorTests(TypedTestCase):
+    def test_canonical_label(self) -> None:
+        payload = bringup.descriptor("ssh-mldsa44-ed25519", "laptop", button=True)
+        self.assertEqual(
+            payload[:4],
+            bytes(
+                [
+                    44,
+                    pqc.CLASSICAL_IDS["ed25519"],
+                    1,
+                    30,
+                ]
+            ),
         )
-        self.assertEqual(payload[:4], bytes([
-            44, pqc.CLASSICAL_IDS["ed25519"], 1, 30,
-        ]))
         self.assertIn(pqc.ALGORITHMS["ssh-mldsa44-ed25519"].label, payload)
 
-    def test_non_canonical_label_is_rejected(self):
+    def test_non_canonical_label_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             bringup.descriptor(
-                "ssh-mldsa44-ed25519", "laptop", True,
+                "ssh-mldsa44-ed25519",
+                "laptop",
+                button=True,
                 label="COMPSIG-SOMETHING-ELSE",
             )
 
 
-class ImportCommandTests(unittest.TestCase):
-    def run_import(self, key, import_public_data, args):
+class ImportCommandTests(TypedTestCase):
+    def run_import(
+        self,
+        key: keyfile.ImportKey,
+        import_public_data: bytes,
+        args: argparse.Namespace,
+    ) -> tuple[FakeConnection, str]:
         text = private_key_file(key, comment=b"from file")
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "id_pq"
             path.write_text(text, encoding="ascii")
             args.key = path
             connection = FakeConnection(
-                b"", b"", pin=b"12345678",
+                b"",
+                b"",
+                pin=b"12345678",
                 import_public_data=import_public_data,
             )
             output = io.StringIO()
-            with mock.patch.object(
-                bringup, "verify_pin", lambda connection, reference: None
-            ), contextlib.redirect_stdout(output):
+            with (
+                mock.patch.object(bringup, "verify_pin", no_verify),
+                contextlib.redirect_stdout(output),
+            ):
                 bringup.command_import(connection, args)
             return connection, output.getvalue()
 
-    def test_import_prints_public_key_and_sends_slim_payload(self):
+    def test_import_prints_public_key_and_sends_slim_payload(self) -> None:
         key = ed25519_import_key()
         args = argparse.Namespace(slot=0, comment=None, yes=False)
         connection, output = self.run_import(
@@ -80,7 +111,7 @@ class ImportCommandTests(unittest.TestCase):
             keyfile.build_import_payload(key, b"from file"),
         )
 
-    def test_import_rejects_public_mismatch(self):
+    def test_import_rejects_public_mismatch(self) -> None:
         key = ed25519_import_key()
         args = argparse.Namespace(slot=0, comment=None, yes=False)
         with self.assertRaises(ValueError):
@@ -90,12 +121,16 @@ class ImportCommandTests(unittest.TestCase):
                 args,
             )
 
-    def test_import_replaces_occupied_slot_only_with_yes(self):
+    def test_import_replaces_occupied_slot_only_with_yes(self) -> None:
         key = ed25519_import_key()
         text = private_key_file(key)
         existing = list_record(
-            0, 44, pqc.CLASSICAL_IDS["ed25519"], 1,
-            key.algorithm.label, b"old",
+            0,
+            44,
+            pqc.CLASSICAL_IDS["ed25519"],
+            1,
+            key.algorithm.label,
+            b"old",
         )
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "id_pq"
@@ -109,15 +144,16 @@ class ImportCommandTests(unittest.TestCase):
                 ),
             )
             args = argparse.Namespace(key=path, slot=0, comment=None, yes=True)
-            with mock.patch.object(
-                bringup, "verify_pin", lambda connection, reference: None
-            ), contextlib.redirect_stdout(io.StringIO()):
+            with (
+                mock.patch.object(bringup, "verify_pin", no_verify),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 bringup.command_import(connection, args)
         self.assertEqual(len(connection.import_payloads), 1)
 
 
-class PubkeyCommandTests(unittest.TestCase):
-    def test_pubkey_uses_record_algorithm(self):
+class PubkeyCommandTests(TypedTestCase):
+    def test_pubkey_uses_record_algorithm(self) -> None:
         key = ed25519_import_key()
         connection = FakeConnection(
             make_record(key),
@@ -125,14 +161,12 @@ class PubkeyCommandTests(unittest.TestCase):
         )
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            bringup.command_pubkey(
-                connection, argparse.Namespace(slot=0, alg=None)
-            )
+            bringup.command_pubkey(connection, argparse.Namespace(slot=0, alg=None))
         fields = output.getvalue().strip().split()
         self.assertEqual(fields[0], "ssh-mldsa44-ed25519")
         self.assertEqual(base64.b64decode(fields[1]), key.public_blob)
 
-    def test_pubkey_rejects_wrong_alg(self):
+    def test_pubkey_rejects_wrong_alg(self) -> None:
         key = ed25519_import_key()
         connection = FakeConnection(
             make_record(key),
@@ -145,14 +179,12 @@ class PubkeyCommandTests(unittest.TestCase):
             )
 
 
-class EnvCommandTests(unittest.TestCase):
-    def test_env_prints_export(self):
+class EnvCommandTests(TypedTestCase):
+    def test_env_prints_export(self) -> None:
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             bringup.main(["env"])
-        self.assertTrue(
-            output.getvalue().startswith("export SSH_AUTH_SOCK=")
-        )
+        self.assertTrue(output.getvalue().startswith("export SSH_AUTH_SOCK="))
 
 
 if __name__ == "__main__":

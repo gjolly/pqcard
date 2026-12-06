@@ -15,10 +15,170 @@ pqcard-agent = "pqcard.agent:main"
 pqcard = "pqcard.bringup:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "ruff==0.17.4",
+    "mypy==2.3.1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pqcard"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Keep the suite deterministic: no implicit test discovery outside tests/.
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# Start from every rule, then document each deliberate exception below.
+select = ["ALL"]
+
+ignore = [
+    # Formatter conflicts (Ruff documents these as incompatible with `ruff
+    # format`). Keeping the formatter authoritative avoids churn.
+    "COM812",
+    "COM819",
+    "D206",
+    "D300",
+    "E111",
+    "E114",
+    "E117",
+    "ISC001",
+    "ISC002",
+    "Q000",
+    "Q001",
+    "Q002",
+    "Q003",
+    "W191",
+    # Pydocstyle rules that duplicate or contradict the enforced D211/D212
+    # convention.
+    "D203",
+    "D213",
+    # S101 is only relevant to pytest-style bare asserts. This project uses
+    # unittest assertions; the per-file exception below is scoped to tests.
+    # Security rules otherwise remain enabled (S102, S301, S303, ...).
+    # Exception messages are constructed from card and user input; wrapping
+    # every one in a custom exception class adds no security value.
+    "EM101",
+    "EM102",
+    # The CLI intentionally prints user-facing output.
+    "T201",
+    # Card and PC/SC failures include arbitrary third-party exception text.
+    "TRY003",
+    "TRY300",
+    "TRY301",
+    # Protocol parsing deliberately catches broad exceptions at the agent
+    # boundary: an unexpected card error must become SSH2_AGENT_FAILURE, not a
+    # process crash.
+    "BLE001",
+    # These are style/metric opinions that do not improve protocol clarity.
+    "PLR0911",
+    "PLR0912",
+    "PLR0913",
+    "PLR0915",
+    "PLR2004",
+    "C901",
+    # Tests use unittest method names and fixture helpers.
+    "ANN401",
+    # No per-file copyright header is enforced; the project is licensed via
+    # the repository-level license and C sources carry SPDX tags.
+    "CPY001",
+    # Docstrings are required at module/class level by review, not for every
+    # small protocol helper, special method, or private function.
+    "D101",
+    "D102",
+    "D103",
+    "D107",
+    # unittest-compatible wrapper names and established protocol exception
+    # names (CardStatus, ButtonTimeout, ...) are part of the public API.
+    "N802",
+    "N818",
+    # mypy strict already enforces `__init__` return annotations.
+    "ANN204",
+    # Boolean arguments are part of the explicit API (require_button,
+    # assume_yes, allow_terminal); making them keyword-only would break
+    # existing callers without improving safety.
+    "FBT001",
+    "FBT002",
+    # Imports are intentionally lazy: pyscard is an optional runtime
+    # dependency and the agent avoids importing it for protocol-only tests.
+    "PLC0415",
+    # Ruff formatting owns line breaking; it does not wrap long comments or
+    # docstrings, so E501 would otherwise be unreachable without noisy edits.
+    "E501",
+    # Existing code uses os.path helpers in a few places for small, local
+    # checks. Pathlib conversion is tracked separately to keep this change
+    # focused on static analysis.
+    "PTH101",
+    "PTH116",
+    # The en dash is deliberate in user-facing error messages.
+    "RUF001",
+    # Function signatures with many explicit protocol fields are clearer than
+    # a container type here.
+    "PLR0917",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use unittest assertions (`self.assert*`), not bare `assert`, except
+# where a test helper validates a protocol invariant. Keep S101 disabled only
+# for tests; production code remains covered. PT009/PT027 are the pytest-style
+# counterparts of that same unittest choice.
+"tests/*" = [
+    "ANN",
+    "ARG001",
+    "ARG002",
+    "ARG005",
+    "D",
+    "PLR2004",
+    "PT009",
+    "PT027",
+    "S101",
+    "S603",
+    "S607",
+    "SLF001",
+]
+"tests/support.py" = ["N802"]
+# Fixed, trusted executables (pinentry, systemd-ask-password, notify-send) are
+# launched with argument lists; no shell is involved. Path lookup is
+# intentional so the user's OpenSSH/pinentry installation is used.
+"src/pqcard/agent.py" = ["S603", "S607"]
+# The CLI is the only module that prints to stdout.
+"src/pqcard/bringup.py" = ["T201"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pqcard"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src", "tests"]
+strict = true
+warn_unreachable = true
+warn_unused_ignores = true
+show_error_codes = true
+pretty = true
+enable_error_code = [
+    "ignore-without-code",
+    "redundant-expr",
+    "truthy-bool",
+]
+disallow_any_explicit = true
+disallow_any_expr = true
+disallow_any_unimported = true
+disallow_any_decorated = true
+mypy_path = [
+    "$MYPY_CONFIG_FILE_DIR/typings",
+    "$MYPY_CONFIG_FILE_DIR/src",
+]
+
+[[tool.mypy.overrides]]
+# Tests exercise dynamic protocol payloads; their imports and callables still
+# have to be fully typed, but unittest's dynamic attributes need a narrow
+# escape hatch. Error codes are mandatory (ignore-without-code) and the local
+# type-ignore checker requires a reason comment on every ignore.
+module = "tests.*"
+disable_error_code = ["attr-defined"]

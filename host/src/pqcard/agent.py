@@ -11,6 +11,7 @@ the component signature.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import hmac
@@ -27,11 +28,13 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import IO, TYPE_CHECKING, Literal, Protocol, TextIO, cast
 
-from . import __version__, encoding as pqc
+from . import __version__
+from . import encoding as pqc
 from .keyfile import AddIdentity, build_import_payload, parse_add_identity
 from .transport import (
+    CardConnection,
     CardStatus,
     CardUnavailable,
     apdu,
@@ -40,6 +43,10 @@ from .transport import (
     parse_public_response,
     reader_names,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from types import FrameType
 
 LOG = logging.getLogger("pqcard-agent")
 
@@ -112,6 +119,21 @@ class AgentKey:
     flags: int = 0
 
 
+class AgentBackend(Protocol):
+    """The operations the agent needs from a card backend."""
+
+    def identities(self) -> list[AgentKey]: ...
+
+    def import_key(self, request: AddIdentity) -> AgentKey: ...
+
+    def sign(self, key: AgentKey, data: bytes) -> bytes: ...
+
+    def clear_pins(self) -> None: ...
+
+
+PinStatus = Literal["ok", "cancelled", "unavailable"]
+
+
 def describe_status(status: int) -> str:
     """Translate a card status word into a message suitable for a log/prompt."""
     if status & 0xFFF0 == 0x63C0:
@@ -133,7 +155,7 @@ def describe_status(status: int) -> str:
 def read_u32(data: bytes, offset: int) -> tuple[int, int]:
     if offset + 4 > len(data):
         raise ProtocolError("truncated uint32")
-    return int.from_bytes(data[offset:offset + 4], "big"), offset + 4
+    return int.from_bytes(data[offset : offset + 4], "big"), offset + 4
 
 
 def read_string(data: bytes, offset: int) -> tuple[bytes, int]:
@@ -191,7 +213,7 @@ def _assuan_unescape(value: str) -> str:
     while index < len(value):
         if value[index] == "%" and index + 2 < len(value):
             try:
-                output.append(int(value[index + 1:index + 3], 16))
+                output.append(int(value[index + 1 : index + 3], 16))
                 index += 3
                 continue
             except ValueError:
@@ -201,8 +223,11 @@ def _assuan_unescape(value: str) -> str:
     return output.decode("utf-8", "replace")
 
 
-def _pinentry_prompt(program: str, description: str, prompt: str):
+def _pinentry_prompt(
+    program: str, description: str, prompt: str
+) -> tuple[PinStatus, bytes | None]:
     """Run pinentry and return ``(status, pin)`` with status ok/cancelled/unavailable."""
+    process: subprocess.Popen[str]
     try:
         process = subprocess.Popen(
             [program],
@@ -216,14 +241,16 @@ def _pinentry_prompt(program: str, description: str, prompt: str):
     except OSError:
         return "unavailable", None
 
+    stdin = cast("IO[str]", process.stdin)
+    stdout = cast("IO[str]", process.stdout)
+
     def send(line: str) -> None:
-        assert process.stdin is not None
-        process.stdin.write(line + "\n")
-        process.stdin.flush()
+        stdin.write(line + "\n")
+        stdin.flush()
 
     try:
         try:
-            tty = os.ttyname(sys.stdin.fileno())
+            tty = os.ttyname(cast("TextIO", sys.stdin).fileno())
         except (OSError, ValueError):
             tty = None
         if tty:
@@ -233,10 +260,9 @@ def _pinentry_prompt(program: str, description: str, prompt: str):
         send(f"SETPROMPT {_assuan_escape(prompt)}")
         send("GETPIN")
 
-        pin = None
-        assert process.stdout is not None
+        pin: str | None = None
         while True:
-            line = process.stdout.readline()
+            line = stdout.readline()
             if not line:
                 return "unavailable", None
             line = line.rstrip("\r\n")
@@ -252,11 +278,8 @@ def _pinentry_prompt(program: str, description: str, prompt: str):
     except (BrokenPipeError, OSError):
         return "unavailable", None
     finally:
-        try:
-            if process.stdin is not None:
-                process.stdin.close()
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            stdin.close()
         if process.poll() is None:
             process.terminate()
             try:
@@ -265,7 +288,7 @@ def _pinentry_prompt(program: str, description: str, prompt: str):
                 process.kill()
 
 
-def _systemd_ask_password(description: str):
+def _systemd_ask_password(description: str) -> tuple[PinStatus, bytes | None]:
     executable = shutil.which("systemd-ask-password")
     if executable is None:
         return "unavailable", None
@@ -274,6 +297,7 @@ def _systemd_ask_password(description: str):
             [executable, "--", description],
             capture_output=True,
             text=True,
+            check=False,
         )
     except OSError:
         return "unavailable", None
@@ -285,7 +309,9 @@ def _systemd_ask_password(description: str):
 class PinPrompter:
     """Prompt for a PIN via pinentry, systemd-ask-password, or the terminal."""
 
-    def __init__(self, pinentry_program: str | None = None, allow_terminal: bool = True):
+    def __init__(
+        self, pinentry_program: str | None = None, allow_terminal: bool = True
+    ):
         self.pinentry_program = (
             pinentry_program
             if pinentry_program is not None
@@ -316,7 +342,7 @@ class PinPrompter:
         if status == "cancelled":
             raise PinError("PIN entry cancelled")
 
-        if self.allow_terminal and sys.stdin.isatty():
+        if self.allow_terminal and cast("TextIO", sys.stdin).isatty():
             try:
                 pin = getpass.getpass(f"{label}: ").encode("utf-8")
             except (EOFError, KeyboardInterrupt) as error:
@@ -367,7 +393,7 @@ class CardSession:
     ):
         self.reader = reader
         self.on_reset = on_reset
-        self.connection = None
+        self.connection: CardConnection | None = None
         self.verified_references: set[int] = set()
         self._lock = threading.RLock()
 
@@ -377,10 +403,8 @@ class CardSession:
             self.connection = None
             self.verified_references.clear()
             if connection is not None:
-                try:
+                with contextlib.suppress(Exception):
                     connection.disconnect()
-                except Exception:
-                    pass
 
     def _drop(self) -> None:
         self.close()
@@ -392,11 +416,27 @@ class CardSession:
             self.connection = connect_card(self.reader)
             self.verified_references.clear()
 
-    def transmit(self, *args, **kwargs) -> bytes:
+    def transmit(
+        self,
+        ins: int,
+        p1: int,
+        p2: int,
+        data: bytes = b"",
+        response_size: int = 0,
+    ) -> bytes:
         with self._lock:
             try:
                 self._ensure_connected()
-                return apdu(self.connection, *args, **kwargs)
+                if self.connection is None:  # pragma: no cover - _ensure_connected
+                    raise CardUnavailable("card connection was not established")
+                return apdu(
+                    self.connection,
+                    ins,
+                    p1,
+                    p2,
+                    data,
+                    response_size=response_size,
+                )
             except CardStatus:
                 raise
             except CardUnavailable:
@@ -426,7 +466,7 @@ class CardSession:
                 raise
             self.verified_references.add(reference)
 
-    def list_records(self) -> list[dict]:
+    def list_records(self) -> list[pqc.ListRecord]:
         return parse_list_records(self.transmit(PQC_INS_LIST, 0, 0, response_size=4096))
 
     def get_public(self, slot: int) -> tuple[bytes, bytes]:
@@ -486,32 +526,41 @@ class PqcCardBackend:
                     LOG.warning(
                         "slot %d: unsupported or mismatched algorithm "
                         "(level=%d classical=%d label=%r)",
-                        record["slot"], record["level"], record["classical"],
+                        record["slot"],
+                        record["level"],
+                        record["classical"],
                         record["label"],
                     )
                     continue
                 try:
-                    mldsa_public, classical_public = self.session.get_public(record["slot"])
+                    mldsa_public, classical_public = self.session.get_public(
+                        record["slot"]
+                    )
                     key_blob = pqc.encode_public_key(
                         algorithm, mldsa_public, classical_public
                     )
                 except CardStatus as error:
                     LOG.warning(
                         "slot %d: cannot read public key: %s",
-                        record["slot"], describe_status(error.status),
+                        record["slot"],
+                        describe_status(error.status),
                     )
                     continue
                 except ValueError as error:
-                    LOG.warning("slot %d: invalid public key: %s", record["slot"], error)
+                    LOG.warning(
+                        "slot %d: invalid public key: %s", record["slot"], error
+                    )
                     continue
                 comment = record["comment"] or algorithm.name
-                keys.append(AgentKey(
-                    slot=record["slot"],
-                    algorithm=algorithm,
-                    key_blob=key_blob,
-                    comment=comment.encode("utf-8"),
-                    flags=record["flags"],
-                ))
+                keys.append(
+                    AgentKey(
+                        slot=record["slot"],
+                        algorithm=algorithm,
+                        key_blob=key_blob,
+                        comment=comment.encode("utf-8"),
+                        flags=record["flags"],
+                    )
+                )
             keys.sort(key=lambda key: key.slot)
             return keys
 
@@ -523,8 +572,11 @@ class PqcCardBackend:
             records = self.session.list_records()
             occupied = {record["slot"] for record in records}
             slot = next(
-                (candidate for candidate in range(pqc.PQC_SLOT_COUNT)
-                 if candidate not in occupied),
+                (
+                    candidate
+                    for candidate in range(pqc.PQC_SLOT_COUNT)
+                    if candidate not in occupied
+                ),
                 None,
             )
             if slot is None:
@@ -541,7 +593,8 @@ class PqcCardBackend:
                 raise AgentError(describe_status(error.status)) from error
             mldsa_public, classical_public = response
             if (mldsa_public, classical_public) != (
-                key.mldsa_public, key.classical_public
+                key.mldsa_public,
+                key.classical_public,
             ):
                 raise AgentError(
                     "the card-derived public key does not match the imported "
@@ -614,14 +667,14 @@ class PqcCardBackend:
         self.pin_cache.put(reference, pin)
 
 
-def algorithm_for_record(record: dict) -> pqc.Algorithm | None:
+def algorithm_for_record(record: pqc.ListRecord) -> pqc.Algorithm | None:
     return pqc.algorithm_for_record(record)
 
 
 class Agent:
     """Transport-independent SSH agent request handler."""
 
-    def __init__(self, backend):
+    def __init__(self, backend: AgentBackend) -> None:
         self.backend = backend
         self.lock = threading.RLock()
         self.locked = False
@@ -649,7 +702,7 @@ class Agent:
                 return self._unlock_agent(body)
             if request == SSH_AGENTC_REMOVE_IDENTITY:
                 return self._remove_identity(body)
-            if request in (SSH_AGENTC_REMOVE_ALL_IDENTITIES,):
+            if request == SSH_AGENTC_REMOVE_ALL_IDENTITIES:
                 return self._remove_all_identities(body)
             if request in (SSH_AGENTC_ADD_IDENTITY, SSH_AGENTC_ADD_ID_CONSTRAINED):
                 return self._add_identity(body)
@@ -674,8 +727,9 @@ class Agent:
             LOG.warning("card unavailable: %s", error)
             keys = []
         except CardStatus as error:
-            LOG.warning("cannot enumerate card identities: %s",
-                        describe_status(error.status))
+            LOG.warning(
+                "cannot enumerate card identities: %s", describe_status(error.status)
+            )
             keys = []
         except Exception:
             LOG.exception("cannot enumerate card identities")
@@ -688,7 +742,8 @@ class Agent:
                 self.expiries.pop(blob, None)
                 self.hidden_keys.add(blob)
         self.keys = [
-            key for key in keys
+            key
+            for key in keys
             if key.key_blob not in self.hidden_keys
             and (key.key_blob not in self.expiries or self.expiries[key.key_blob] > now)
         ]
@@ -764,9 +819,7 @@ class Agent:
             if self.locked:
                 raise CardLocked("agent is locked")
             self._refresh()
-            if not any(
-                card_key.key_blob == key_blob for card_key in self.card_keys
-            ):
+            if not any(card_key.key_blob == key_blob for card_key in self.card_keys):
                 imported = self.backend.import_key(request)
                 key_blob = imported.key_blob
             else:
@@ -804,9 +857,7 @@ class Agent:
         return bytes([SSH2_AGENT_SUCCESS])
 
     def _clear_pins(self) -> None:
-        clear = getattr(self.backend, "clear_pins", None)
-        if clear is not None:
-            clear()
+        self.backend.clear_pins()
 
 
 def recv_exact(connection: socket.socket, size: int) -> bytes | None:
@@ -877,11 +928,13 @@ class AgentServer:
         self._accept_thread.start()
 
     def _accept_loop(self) -> None:
-        assert self._socket is not None
+        server = self._socket
+        if server is None:
+            return
         while not self._stop.is_set():
             try:
-                connection, _ = self._socket.accept()
-            except socket.timeout:
+                connection, _ = server.accept()
+            except TimeoutError:
                 continue
             except OSError:
                 break
@@ -904,7 +957,9 @@ class AgentServer:
                         return
                     length = int.from_bytes(header, "big")
                     if length > MAX_MESSAGE_SIZE:
-                        LOG.warning("client sent oversized agent message (%d bytes)", length)
+                        LOG.warning(
+                            "client sent oversized agent message (%d bytes)", length
+                        )
                         return
                     payload = recv_exact(connection, length)
                     if payload is None:
@@ -920,26 +975,24 @@ class AgentServer:
     def request_stop(self) -> None:
         self._stop.set()
 
+    def wait_stopped(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for a stop request."""
+        return self._stop.wait(timeout)
+
     def stop(self) -> None:
         self._stop.set()
         if self._socket is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._socket.close()
-            except OSError:
-                pass
             self._socket = None
         with self._clients_lock:
             clients = list(self._clients)
             self._clients.clear()
         for client in clients:
-            try:
+            with contextlib.suppress(OSError):
                 client.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
+            with contextlib.suppress(OSError):
                 client.close()
-            except OSError:
-                pass
         try:
             if self.socket_path.is_socket():
                 self.socket_path.unlink()
@@ -968,23 +1021,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--reader", help="exact PC/SC reader name")
     parser.add_argument(
-        "--socket", type=Path,
+        "--socket",
+        type=Path,
         help="Unix socket path (default: $XDG_RUNTIME_DIR/pqcard/agent.sock)",
     )
     parser.add_argument(
-        "--pin-timeout", type=float, default=DEFAULT_PIN_TIMEOUT,
+        "--pin-timeout",
+        type=float,
+        default=DEFAULT_PIN_TIMEOUT,
         help=f"PIN cache lifetime in seconds (default: {DEFAULT_PIN_TIMEOUT:g})",
     )
     parser.add_argument(
-        "--foreground", action="store_true",
+        "--foreground",
+        action="store_true",
         help="run in the foreground (the current default)",
     )
     parser.add_argument(
-        "--list-readers", action="store_true",
+        "--list-readers",
+        action="store_true",
         help="print PC/SC reader names and exit",
     )
     parser.add_argument(
-        "-v", "--verbose", action="count", default=0,
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
         help="increase log verbosity",
     )
     parser.add_argument(
@@ -993,8 +1054,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class AgentArgs(Protocol):
+    reader: str | None
+    socket: Path | None
+    pin_timeout: float
+    foreground: bool
+    list_readers: bool
+    verbose: int
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = cast("AgentArgs", build_parser().parse_args(argv))
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
@@ -1017,22 +1087,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     agent = Agent(backend)
     server = AgentServer(socket_path, agent)
 
-    def handle_signal(signum, frame):
+    def handle_signal(signum: int, frame: FrameType | None) -> None:
         del signum, frame
         server.request_stop()
 
-    for signal_name in ("SIGTERM", "SIGINT", "SIGHUP"):
-        value = getattr(signal, signal_name, None)
-        if value is not None:
-            signal.signal(value, handle_signal)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, handle_signal)
 
     try:
         server.start()
         LOG.info("listening on %s", socket_path)
-        while not server._stop.wait(0.5):
+        while not server.wait_stopped(0.5):
             pass
-    except AgentError as error:
-        LOG.error("%s", error)
+    except AgentError:
+        LOG.exception("agent startup failed")
         return 1
     except KeyboardInterrupt:
         pass

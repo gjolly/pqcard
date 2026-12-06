@@ -59,7 +59,7 @@ class AddIdentity:
 def read_u32(data: bytes, offset: int) -> tuple[int, int]:
     if offset + 4 > len(data):
         raise KeyFileError("truncated uint32")
-    return int.from_bytes(data[offset:offset + 4], "big"), offset + 4
+    return int.from_bytes(data[offset : offset + 4], "big"), offset + 4
 
 
 def read_string(data: bytes, offset: int) -> tuple[bytes, int]:
@@ -101,8 +101,8 @@ def parse_key_material(
             raise KeyFileError("invalid ssh-mldsa44-ed25519 private key length")
         return ImportKey(
             algorithm=pqc.ALGORITHMS["ssh-mldsa44-ed25519"],
-            mldsa_public=public[:pqc.MLDSA_PUBLIC_SIZES[44]],
-            classical_public=public[pqc.MLDSA_PUBLIC_SIZES[44]:],
+            mldsa_public=public[: pqc.MLDSA_PUBLIC_SIZES[44]],
+            classical_public=public[pqc.MLDSA_PUBLIC_SIZES[44] :],
             mldsa_seed=private[:32],
             classical_private=private[32:],
         ), offset
@@ -196,12 +196,19 @@ def build_import_payload(
 
     label = algorithm.label
     flags = 0x01 if require_button else 0x00
-    payload = bytes([
-        algorithm.level,
-        pqc.CLASSICAL_IDS[algorithm.classical],
-        flags,
-        len(label),
-    ]) + label + bytes([len(comment)]) + comment
+    payload = (
+        bytes(
+            [
+                algorithm.level,
+                pqc.CLASSICAL_IDS[algorithm.classical],
+                flags,
+                len(label),
+            ]
+        )
+        + label
+        + bytes([len(comment)])
+        + comment
+    )
 
     if algorithm.level == 0:
         if key.mldsa_seed or key.mldsa_public:

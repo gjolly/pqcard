@@ -1,0 +1,39 @@
+---
+# PQCARD clang-tidy policy. The analyzer checks are the primary gate; the
+# CERT, bugprone, and readability list is deliberately small and C-relevant.
+# C11 Annex K (`_s`) APIs are not available in the ESP-IDF newlib, so the
+# insecureAPI buffer-handling check is explicitly disabled.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  cert-err33-c,
+  cert-flp30-c,
+  cert-int09-c,
+  cert-msc30-c,
+  cert-str34-c,
+  bugprone-argument-comment,
+  bugprone-assert-side-effect,
+  bugprone-branch-clone,
+  bugprone-implicit-widening-of-multiplication-result,
+  bugprone-macro-parentheses,
+  bugprone-misplaced-widening-cast,
+  bugprone-narrowing-conversions,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memory-comparison,
+  bugprone-too-small-loop-variable,
+  bugprone-undefined-memory-manipulation,
+  readability-braces-around-statements,
+  readability-const-return-type,
+  readability-else-after-return,
+  readability-implicit-bool-conversion,
+  readability-inconsistent-declaration-parameter-name,
+  readability-misleading-indentation,
+  readability-non-const-parameter,
+  readability-redundant-casting,
+  readability-redundant-declaration,
+  readability-suspicious-call-argument
+WarningsAsErrors: ''
+HeaderFilterRegex: '(pqc_sign|composite_sign|openpgp|files|key_container|otp_esp32)\.(c|h)$'
+FormatStyle: file
+...

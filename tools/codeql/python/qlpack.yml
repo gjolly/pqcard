@@ -1,0 +1,4 @@
+name: pqcard/python-coverage
+version: 0.0.0
+dependencies:
+  codeql/python-all: "*"

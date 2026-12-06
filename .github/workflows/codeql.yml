@@ -1,0 +1,75 @@
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: codeql-python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Nix
+        uses: cachix/install-nix-action@06b877d930bd873b2935389aadde909e42b7fcea # v4
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: CodeQL Python (security-extended)
+        run: nix develop .#codeql --command python3 tools/codeql_check.py --skip-cpp
+      - name: Upload Python SARIF
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: .codeql/python.sarif
+          category: /language:python
+
+  cpp:
+    name: codeql-cpp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Nix
+        uses: cachix/install-nix-action@06b877d930bd873b2935389aadde909e42b7fcea # v4
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Cache ESP-IDF and its tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            esp-idf
+            .idf-tools
+          key: esp-idf-codeql-v5.5-${{ runner.os }}-${{ hashFiles('firmware/build.sh', 'firmware/prepare.sh') }}
+      - name: CodeQL C/C++ (security-extended)
+        run: nix develop .#codeql --command python3 tools/codeql_check.py --skip-python
+      - name: Upload C/C++ SARIF
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: .codeql/cpp.sarif
+          category: /language:cpp

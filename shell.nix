@@ -26,8 +26,13 @@
       pcsclite
       ccid
       pinentry-gnome3
+      ruff
+      mypy
+      clang-tools
+      cbmc
+      openssh
       (lib.getLib udev)
-      (python312.withPackages (ps: [ ps.pyscard ]))
+      (python312.withPackages (ps: [ ps.pyscard ps.pytest ]))
     ];
   runScript = "bash";
 }).env

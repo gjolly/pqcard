@@ -3,6 +3,7 @@
 /.idf-tools/
 /host/lib/
 /result
+/.codeql/
 __pycache__/
 .venv/
 dist/

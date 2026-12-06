@@ -1,19 +1,22 @@
-#!/usr/bin/env python3
 """Unit tests for the PQCARD SSH composite encoders."""
 
+from __future__ import annotations
+
 import base64
-import hashlib
 import pathlib
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-from pqcard import bringup, encoding as pqc
+from pqcard import bringup
+from pqcard import encoding as pqc
+
+from .support import TypedTestCase, skip_unless
 
 
-def parse_string(blob, offset=0):
-    length = int.from_bytes(blob[offset:offset + 4], "big")
+def parse_string(blob: bytes, offset: int = 0) -> tuple[bytes, int]:
+    length = int.from_bytes(blob[offset : offset + 4], "big")
     start = offset + 4
     end = start + length
     if end > len(blob):
@@ -21,19 +24,19 @@ def parse_string(blob, offset=0):
     return blob[start:end], end
 
 
-class CompositeMessageTests(unittest.TestCase):
-    def test_prefix_and_layout(self):
+class CompositeMessageTests(TypedTestCase):
+    def test_prefix_and_layout(self) -> None:
         self.assertEqual(len(pqc.COMPOSITE_PREFIX), 32)
         digest = bytes(range(64))
         label = b"COMPSIG-MLDSA44-Ed25519-SHA512"
         message = pqc.composite_message(label, digest)
         self.assertEqual(message[:32], pqc.COMPOSITE_PREFIX)
-        self.assertEqual(message[32:32 + len(label)], label)
+        self.assertEqual(message[32 : 32 + len(label)], label)
         self.assertEqual(message[32 + len(label)], 0x00)
-        self.assertEqual(message[33 + len(label):], digest)
+        self.assertEqual(message[33 + len(label) :], digest)
         self.assertEqual(len(message), 32 + len(label) + 1 + 64)
 
-    def test_sha512_abc_vector(self):
+    def test_sha512_abc_vector(self) -> None:
         digest = pqc.message_digest(b"abc")
         self.assertEqual(
             digest.hex(),
@@ -50,18 +53,23 @@ class CompositeMessageTests(unittest.TestCase):
             "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
         )
 
-    def test_algorithm_labels_match_spec(self):
-        self.assertEqual(pqc.ALGORITHMS["ssh-mldsa44-ed25519"].label,
-                         b"COMPSIG-MLDSA44-Ed25519-SHA512")
-        self.assertEqual(pqc.ALGORITHMS["ssh-mldsa87-p384"].label,
-                         b"COMPSIG-MLDSA87-ECDSA-P384-SHA512")
-        self.assertEqual(pqc.ALGORITHMS["ecdsa-sha2-nistp521"].label,
-                         b"ecdsa-sha2-nistp521")
+    def test_algorithm_labels_match_spec(self) -> None:
+        self.assertEqual(
+            pqc.ALGORITHMS["ssh-mldsa44-ed25519"].label,
+            b"COMPSIG-MLDSA44-Ed25519-SHA512",
+        )
+        self.assertEqual(
+            pqc.ALGORITHMS["ssh-mldsa87-p384"].label,
+            b"COMPSIG-MLDSA87-ECDSA-P384-SHA512",
+        )
+        self.assertEqual(
+            pqc.ALGORITHMS["ecdsa-sha2-nistp521"].label, b"ecdsa-sha2-nistp521"
+        )
         self.assertEqual(pqc.ALGORITHMS["ssh-mldsa44-ed25519"].level, 44)
         self.assertEqual(pqc.ALGORITHMS["ssh-mldsa87-p384"].level, 87)
         self.assertEqual(pqc.ALGORITHMS["ecdsa-sha2-nistp521"].level, 0)
 
-    def test_rejects_bad_digest_and_label(self):
+    def test_rejects_bad_digest_and_label(self) -> None:
         with self.assertRaises(ValueError):
             pqc.composite_message(b"label", b"\x00" * 63)
         with self.assertRaises(ValueError):
@@ -70,15 +78,15 @@ class CompositeMessageTests(unittest.TestCase):
             pqc.composite_message(b"x" * 65, b"\x00" * 64)
 
 
-class SshEncodingTests(unittest.TestCase):
-    def test_string_roundtrip(self):
+class SshEncodingTests(TypedTestCase):
+    def test_string_roundtrip(self) -> None:
         encoded = pqc.ssh_string(b"abc")
         self.assertEqual(encoded, b"\x00\x00\x00\x03abc")
         value, end = parse_string(encoded)
         self.assertEqual(value, b"abc")
         self.assertEqual(end, len(encoded))
 
-    def test_mpint(self):
+    def test_mpint(self) -> None:
         self.assertEqual(pqc.ssh_mpint(0), b"\x00\x00\x00\x00")
         self.assertEqual(pqc.ssh_mpint(1), b"\x00\x00\x00\x01\x01")
         self.assertEqual(pqc.ssh_mpint(0x7F), b"\x00\x00\x00\x01\x7f")
@@ -86,7 +94,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(pqc.ssh_mpint(b"\x00\x00\x01"), b"\x00\x00\x00\x01\x01")
         self.assertEqual(pqc.ssh_mpint(b"\x00\x80"), b"\x00\x00\x00\x02\x00\x80")
 
-    def test_public_key_ed25519(self):
+    def test_public_key_ed25519(self) -> None:
         ml = bytes((i * 7) & 0xFF for i in range(1312))
         ed = bytes((i * 3) & 0xFF for i in range(32))
         blob = pqc.encode_public_key("ssh-mldsa44-ed25519", ml, ed)
@@ -96,7 +104,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(body, ml + ed)
         self.assertEqual(end, len(blob))
 
-    def test_public_key_p384(self):
+    def test_public_key_p384(self) -> None:
         ml = bytes((i * 5) & 0xFF for i in range(2592))
         q = b"\x04" + bytes((i * 11) & 0xFF for i in range(96))
         blob = pqc.encode_public_key("ssh-mldsa87-p384", ml, q)
@@ -109,7 +117,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(q_end, len(body))
         self.assertEqual(end, len(blob))
 
-    def test_public_key_standalone_p521(self):
+    def test_public_key_standalone_p521(self) -> None:
         q = b"\x04" + bytes((i * 11) & 0xFF for i in range(132))
         blob = pqc.encode_public_key("ecdsa-sha2-nistp521", b"", q)
         name, offset = parse_string(blob)
@@ -120,7 +128,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(encoded_q, q)
         self.assertEqual(end, len(blob))
 
-    def test_signature_ed25519(self):
+    def test_signature_ed25519(self) -> None:
         ml = bytes((i * 13) & 0xFF for i in range(2420))
         ed = bytes((i * 17) & 0xFF for i in range(64))
         blob = pqc.encode_signature("ssh-mldsa44-ed25519", ml, ed)
@@ -130,7 +138,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(body, ml + ed)
         self.assertEqual(end, len(blob))
 
-    def test_signature_p384_fixed_width_mpint(self):
+    def test_signature_p384_fixed_width_mpint(self) -> None:
         ml = bytes((i * 19) & 0xFF for i in range(4627))
         r = b"\x80" + bytes(range(47))
         s = bytes(47) + b"\x01"
@@ -147,7 +155,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(offset, len(body))
         self.assertEqual(end, len(blob))
 
-    def test_signature_standalone_p521_fixed_width_mpint(self):
+    def test_signature_standalone_p521_fixed_width_mpint(self) -> None:
         r = b"\x80" + bytes(range(65))
         s = bytes(65) + b"\x01"
         blob = pqc.encode_signature("ecdsa-sha2-nistp521", b"", r + s)
@@ -161,7 +169,7 @@ class SshEncodingTests(unittest.TestCase):
         self.assertEqual(offset, len(inner))
         self.assertEqual(end, len(blob))
 
-    def test_rejects_wrong_component_sizes(self):
+    def test_rejects_wrong_component_sizes(self) -> None:
         with self.assertRaises(ValueError):
             pqc.encode_public_key("ssh-mldsa44-ed25519", b"\x00" * 1311, b"\x00" * 32)
         with self.assertRaises(ValueError):
@@ -169,31 +177,47 @@ class SshEncodingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pqc.encode_signature("ssh-mldsa44-ed25519", b"\x00" * 2420, b"\x00" * 63)
         with self.assertRaises(ValueError):
-            pqc.encode_public_key("ecdsa-sha2-nistp521", b"\x00", b"\x04" + b"\x00" * 132)
+            pqc.encode_public_key(
+                "ecdsa-sha2-nistp521", b"\x00", b"\x04" + b"\x00" * 132
+            )
         with self.assertRaises(ValueError):
             pqc.encode_public_key("ecdsa-sha2-nistp521", b"", b"\x04" + b"\x00" * 131)
         with self.assertRaises(ValueError):
             pqc.encode_signature("ecdsa-sha2-nistp521", b"\x00", b"\x00" * 132)
 
-    def test_fingerprint_shape(self):
-        blob = pqc.encode_public_key("ssh-mldsa44-ed25519", b"\x01" * 1312, b"\x02" * 32)
+    def test_fingerprint_shape(self) -> None:
+        blob = pqc.encode_public_key(
+            "ssh-mldsa44-ed25519", b"\x01" * 1312, b"\x02" * 32
+        )
         fingerprint = pqc.fingerprint(blob)
         self.assertTrue(fingerprint.startswith("SHA256:"))
         self.assertNotIn("=", fingerprint)
 
 
-class PublicKeyLineTests(unittest.TestCase):
+class PublicKeyLineTests(TypedTestCase):
     @staticmethod
-    def public_response(algorithm):
+    def public_response(algorithm: str) -> tuple[bytes, bytes, bytes]:
         alg = pqc.ALGORITHMS[algorithm]
-        ml = bytes((i * 7) & 0xFF for i in range(pqc.MLDSA_PUBLIC_SIZES.get(alg.level, 0)))
-        classical = bytes((i * 3) & 0xFF for i in range(pqc.CLASSICAL_PUBLIC_SIZES[alg.classical]))
+        ml = bytes(
+            (i * 7) & 0xFF for i in range(pqc.MLDSA_PUBLIC_SIZES.get(alg.level, 0))
+        )
+        classical = bytes(
+            (i * 3) & 0xFF for i in range(pqc.CLASSICAL_PUBLIC_SIZES[alg.classical])
+        )
         if alg.classical.startswith("p"):
             classical = b"\x04" + classical[1:]
-        return (len(ml).to_bytes(2, "big") + ml
-                + len(classical).to_bytes(2, "big") + classical), ml, classical
+        return (
+            (
+                len(ml).to_bytes(2, "big")
+                + ml
+                + len(classical).to_bytes(2, "big")
+                + classical
+            ),
+            ml,
+            classical,
+        )
 
-    def test_line_is_base64_ssh_public_key(self):
+    def test_line_is_base64_ssh_public_key(self) -> None:
         algorithm = "ssh-mldsa44-ed25519"
         response, ml, classical = self.public_response(algorithm)
         line = bringup.public_key_line(algorithm, response, "work key")
@@ -204,7 +228,7 @@ class PublicKeyLineTests(unittest.TestCase):
         self.assertEqual(blob, pqc.encode_public_key(algorithm, ml, classical))
         self.assertNotEqual(fields[1], blob.hex())
 
-    def test_standalone_p521_line_is_standard_ssh_key(self):
+    def test_standalone_p521_line_is_standard_ssh_key(self) -> None:
         algorithm = "ecdsa-sha2-nistp521"
         response, ml, classical = self.public_response(algorithm)
         self.assertEqual(ml, b"")
@@ -221,14 +245,14 @@ class PublicKeyLineTests(unittest.TestCase):
         self.assertEqual(encoded_q, classical)
         self.assertEqual(offset, len(blob))
 
-    def test_line_omits_empty_comment(self):
+    def test_line_omits_empty_comment(self) -> None:
         algorithm = "ssh-mldsa44-ed25519"
         response, _, _ = self.public_response(algorithm)
         line = bringup.public_key_line(algorithm, response)
         self.assertEqual(len(line.split(" ")), 2)
 
-    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not available")
-    def test_line_parses_with_ssh_keygen(self):
+    @skip_unless(shutil.which("ssh-keygen"), "ssh-keygen is not available")
+    def test_line_parses_with_ssh_keygen(self) -> None:
         algorithm = "ssh-mldsa44-ed25519"
         response, _, _ = self.public_response(algorithm)
         line = bringup.public_key_line(algorithm, response, "test")
@@ -237,10 +261,13 @@ class PublicKeyLineTests(unittest.TestCase):
             path.write_text(line + "\n", encoding="ascii")
             result = subprocess.run(
                 ["ssh-keygen", "-lf", str(path)],
-                capture_output=True, text=True,
+                capture_output=True,
+                text=True,
+                check=False,
             )
         if result.returncode != 0 and (
-                "unknown key type" in result.stderr or "not a public key" in result.stderr):
+            "unknown key type" in result.stderr or "not a public key" in result.stderr
+        ):
             self.skipTest("ssh-keygen does not support ssh-mldsa44-ed25519")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("MLDSA44-ED25519", result.stdout)

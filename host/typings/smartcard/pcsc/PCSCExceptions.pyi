@@ -1,0 +1,3 @@
+from smartcard.Exceptions import SmartcardException
+
+class BaseSCardException(SmartcardException): ...

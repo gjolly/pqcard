@@ -82,6 +82,7 @@ build_config() {
     local label=$1
     local key_id=$2
     local build_dir="$root/pico-openpgp/build-check-$label"
+    use_host_glibc_for_espidf
     if [[ "${PQCARD_KEEP_BUILD:-0}" == "1" && -f "$build_dir/compile_commands.json" ]]; then
         echo "==> Firmware ($label): reusing $build_dir"
         return
@@ -94,7 +95,19 @@ build_config() {
         bash firmware/build.sh
 }
 
+# ESP-IDF ships prebuilt glibc binaries (toolchain, openocd, gdb, clang-tidy).
+# The Nix shell exports Nix libraries for the host tools, but they are built
+# against a newer glibc than a non-NixOS host provides, so the host loader
+# rejects them. Keep those binaries on the host libraries there; on NixOS the
+# Nix glibc is the host glibc and nix-ld expects the Nix path.
+use_host_glibc_for_espidf() {
+    if [[ ! -e /etc/NIXOS ]]; then
+        unset LD_LIBRARY_PATH
+    fi
+}
+
 find_clang_tidy() {
+    use_host_glibc_for_espidf
     local matches=()
     while IFS= read -r -d '' path; do
         matches+=("$path")

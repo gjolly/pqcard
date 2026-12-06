@@ -9,6 +9,15 @@ build_dir="${BUILD_DIR:-$root/pico-openpgp/build}"
 export IDF_TOOLS_PATH="$root/.idf-tools"
 export PQCARD_FORCE_STAGE="${PQCARD_FORCE_STAGE:-0}"
 
+# ESP-IDF ships prebuilt glibc binaries (toolchain, openocd, gdb). The Nix shell
+# exports Nix libraries for the host tools, but they are built against a newer
+# glibc than a non-NixOS host provides, so the host loader rejects them. Keep
+# those binaries on the host libraries there; on NixOS the Nix glibc is the
+# host glibc and nix-ld expects the Nix path.
+if [[ ! -e /etc/NIXOS ]]; then
+    unset LD_LIBRARY_PATH
+fi
+
 bash "$root/firmware/prepare.sh"
 if [[ ! -d "$idf/.git" ]]; then
     git clone --branch "$idf_tag" --recursive https://github.com/espressif/esp-idf.git "$idf"

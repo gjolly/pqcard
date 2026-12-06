@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 313b15a..64a7150 100644
+index 313b15a..f721dc8 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -25,6 +25,8 @@ set(USB_PID 0x10FF)
@@ -7,7 +7,7 @@ index 313b15a..64a7150 100644
  if(ESP_PLATFORM)
      set(PICOKEYS_COMPONENTS openpgp)
 +    set(ENABLE_EDDSA ON)
-+    set(ENABLE_OPENPGP_COMPOSITE ON)
++    set(ENABLE_PQCARD ON)
      include($ENV{IDF_PATH}/tools/cmake/project.cmake)
  else()
      if(NOT ENABLE_EMULATION)
@@ -15,103 +15,47 @@ index 313b15a..64a7150 100644
  set(ENABLE_LIBCVC 1)
  include(pico-keys-sdk/picokeys_sdk_import.cmake)
  SET_BUILD_NUMBER("${CMAKE_CURRENT_LIST_DIR}")
-+if(ENABLE_OPENPGP_COMPOSITE)
-+    add_compile_definitions(ENABLE_OPENPGP_COMPOSITE=1 USB_BUFFER_SIZE=5120u)
++if(ENABLE_PQCARD)
++    add_compile_definitions(ENABLE_PQCARD=1 USB_BUFFER_SIZE=5120u)
 +    if(NOT IDF_TARGET STREQUAL "esp32s2" AND NOT "$ENV{IDF_TARGET}" STREQUAL "esp32s2")
-+        message(FATAL_ERROR "The composite firmware is configured for IDF_TARGET=esp32s2")
++        message(FATAL_ERROR "The PQCARD firmware is configured for IDF_TARGET=esp32s2")
 +    endif()
 +endif()
  
  if(NOT ESP_PLATFORM)
      set(SOURCES ${PICOKEYS_SOURCES})
 diff --git a/src/openpgp/CMakeLists.txt b/src/openpgp/CMakeLists.txt
-index 595f7ca..a375480 100644
+index 595f7ca..211120b 100644
 --- a/src/openpgp/CMakeLists.txt
 +++ b/src/openpgp/CMakeLists.txt
-@@ -1,7 +1,8 @@
-+list(APPEND SOURCES composite_sign.c pqc_sign.c)
+@@ -1,5 +1,6 @@
++list(APPEND SOURCES pqc_sign.c)
  idf_component_register(
      SRCS ${SOURCES}
      INCLUDE_DIRS . ../piv
 -    REQUIRES mbedtls efuse pico-keys-sdk
 +    REQUIRES mbedtls efuse pico-keys-sdk mldsa44 mldsa65 mldsa87 esp_hw_support
  )
- if(OPENPGP_TEST_INIT_LEGACY_PIN)
-     target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_TEST_INIT_LEGACY_PIN=1)
-diff --git a/src/openpgp/cmd_keypair_gen.c b/src/openpgp/cmd_keypair_gen.c
-index 5518ab1..71b6d50 100644
---- a/src/openpgp/cmd_keypair_gen.c
-+++ b/src/openpgp/cmd_keypair_gen.c
-@@ -21,7 +21,16 @@
- #include "key_container.h"
- #include "random.h"
- 
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+#include "composite_sign.h"
-+#endif
-+
- int cmd_keypair_gen(void) {
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+    if (P2(apdu) == 30 || P2(apdu) == 31) {
-+        return cmd_composite_keypair();
-+    }
-+#endif
-     if (P2(apdu) != 0x0) {
-         return SW_INCORRECT_P1P2();
-     }
-diff --git a/src/openpgp/cmd_pso.c b/src/openpgp/cmd_pso.c
-index 8adfba3..6f0cfa3 100644
---- a/src/openpgp/cmd_pso.c
-+++ b/src/openpgp/cmd_pso.c
-@@ -25,12 +25,21 @@
- #include "mbedtls/ecdh.h"
- #include "mbedtls/asn1.h"
- 
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+#include "composite_sign.h"
-+#endif
-+
- static bool forcesig_enabled(void) {
-     file_t *pw_status = file_search_by_fid(EF_PW_PRIV, NULL, SPECIFY_EF);
-     return pw_status && file_has_data(pw_status) && file_get_size(pw_status) > 0 && file_get_data(pw_status)[0] == 0;
- }
- 
- int cmd_pso(void) {
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+    if (P1(apdu) == 0x9E && (P2(apdu) == 30 || P2(apdu) == 31)) {
-+        return cmd_composite_sign();
-+    }
-+#endif
-     uint16_t algo_fid = 0x0, pk_fid = 0x0;
-     uint16_t uif_fid = 0x0;
-     bool is_aes = false;
 diff --git a/src/openpgp/files.c b/src/openpgp/files.c
-index 38bff2c..9da5aaf 100644
+index 38bff2c..1bdcf20 100644
 --- a/src/openpgp/files.c
 +++ b/src/openpgp/files.c
-@@ -17,6 +17,11 @@
+@@ -17,6 +17,10 @@
  
  #include "files.h"
  
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+#include "composite_sign.h"
++#ifdef ENABLE_PQCARD
 +#include "pqc_sign.h"
 +#endif
 +
  extern const uint8_t openpgp_aid[];
  extern const uint8_t openpgp_aid_full[];
  
-@@ -498,6 +503,41 @@ file_entry_t file_entries[] = {
+@@ -498,6 +502,35 @@ file_entry_t file_entries[] = {
      /* 141 */ { .fid = EF_VAULT_KEY, .parent = 0, .name = NULL,
                 .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
                 .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+    { .fid = EF_PK_COMPOSITE_65, .parent = 0, .name = NULL,
-+      .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
-+      .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
-+    { .fid = EF_PK_COMPOSITE_87, .parent = 0, .name = NULL,
-+      .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
-+      .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
++#ifdef ENABLE_PQCARD
 +    { .fid = PQC_UIF_FID, .parent = 0, .name = NULL,
 +      .type = FILE_TYPE_WORKING_EF | FILE_DATA_FLASH, .data = NULL,
 +      .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_R_WP },
@@ -144,43 +88,38 @@ index 38bff2c..9da5aaf 100644
                 .data = NULL, .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_RO },
      /* 143 */ { .fid = 0x0000, .parent = 0xff, .name = NULL, .type = FILE_TYPE_NOT_KNOWN, .data = NULL,
 diff --git a/src/openpgp/key_container.c b/src/openpgp/key_container.c
-index 0401561..4cd7468 100644
+index 0401561..00aa2b5 100644
 --- a/src/openpgp/key_container.c
 +++ b/src/openpgp/key_container.c
-@@ -21,6 +21,15 @@
+@@ -21,6 +21,10 @@
  #include "object_provider.h"
  #include "openpgp.h"
  
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+#include "composite_sign.h"
++#ifdef ENABLE_PQCARD
 +#include "pqc_sign.h"
-+
-+static bool composite_fid(uint16_t fid) {
-+    return fid == EF_PK_COMPOSITE_65 || fid == EF_PK_COMPOSITE_87 || pqc_fid_supported(fid);
-+}
 +#endif
 +
  #define OPENPGP_KEY_MANIFEST_SLOT_0_PREFIX 0xd0u
  #define OPENPGP_KEY_MANIFEST_SLOT_1_PREFIX 0xd1u
  #define OPENPGP_KEY_PRIVATE_SLOT_0_PREFIX 0xd2u
-@@ -68,6 +77,11 @@ bool openpgp_key_container_is_piv(uint16_t fid) {
+@@ -68,6 +72,11 @@ bool openpgp_key_container_is_piv(uint16_t fid) {
  }
  
  bool openpgp_key_container_supported(uint16_t fid) {
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+    if (composite_fid(fid)) {
++#ifdef ENABLE_PQCARD
++    if (pqc_fid_supported(fid)) {
 +        return true;
 +    }
 +#endif
      return fid == EF_PK_SIG || fid == EF_PK_DEC || fid == EF_PK_AUT || fid == EF_AES_KEY || openpgp_key_container_is_piv(fid);
  }
  
-@@ -309,6 +323,11 @@ static bool openpgp_key_private_operation_authorized(uint16_t fid, uint16_t oper
+@@ -309,6 +318,11 @@ static bool openpgp_key_private_operation_authorized(uint16_t fid, uint16_t oper
          }
          return piv_key_operation_authorized(operation, internal_firmware);
      }
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+    if (composite_fid(fid)) {
++#ifdef ENABLE_PQCARD
++    if (pqc_fid_supported(fid)) {
 +        return operation == FILE_OBJECT_OPERATION_SIGN && internal_firmware && has_pw1;
 +    }
 +#endif
@@ -188,20 +127,21 @@ index 0401561..4cd7468 100644
          return openpgp_vault_backup_authorized(OPENPGP_VAULT_APP_OPENPGP);
      }
 diff --git a/src/openpgp/openpgp.c b/src/openpgp/openpgp.c
-index 4eb7a58..6267ae5 100644
+index 4eb7a58..5e56124 100644
 --- a/src/openpgp/openpgp.c
 +++ b/src/openpgp/openpgp.c
 @@ -22,6 +22,9 @@
  #endif
  #include "openpgp.h"
  #include "key_container.h"
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +#include "pqc_sign.h"
 +#endif
  #include "serial.h"
  #include "version.h"
  #include "random.h"
-@@ -301,22 +304,37 @@ int openpgp_process_apdu(void);
+@@ -300,23 +303,38 @@ char atr_openpgp[] = {
+ int openpgp_process_apdu(void);
  
  extern uint32_t board_button_read(void);
 +extern uint32_t button_timeout_seconds(void);
@@ -243,11 +183,11 @@ index 4eb7a58..6267ae5 100644
  void signal_private_key_use(uint16_t uif_fid) {
  #ifndef ENABLE_EMULATION
      file_t *ef = file_search_by_fid(uif_fid, NULL, SPECIFY_ANY);
-@@ -486,6 +486,15 @@
+@@ -486,6 +504,15 @@ void scan_files_openpgp(void) {
              file_put_data(ef, CONST_BYTE_ARRAY(def, sizeof(def)));
          }
      }
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +    if ((ef = file_search_by_fid(PQC_UIF_FID, NULL, SPECIFY_ANY))) {
 +        if (!ef->data) {
 +            printf("UIF PQC is empty. Initializing to default\r\n");
@@ -259,11 +199,11 @@ index 4eb7a58..6267ae5 100644
      if ((ef = file_search_by_fid(EF_KDF, NULL, SPECIFY_ANY))) {
          if (!ef->data) {
              printf("KDF is empty. Initializing to default\r\n");
-@@ -1959,6 +1971,12 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
+@@ -1959,6 +1986,12 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
  #define INS_TERMINATE_DF    0xE6
  #define INS_VERSION         0xF1
  #define INS_VAULT           0xF2
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +#define INS_PQC_STATUS      0x70
 +#define INS_PQC_LIST        0x71
 +#define INS_PQC_KEY         0x72
@@ -272,11 +212,11 @@ index 4eb7a58..6267ae5 100644
  
  static const cmd_t cmds[] = {
      { INS_GET_DATA, cmd_get_data },
-@@ -1980,6 +1998,12 @@ static const cmd_t cmds[] = {
+@@ -1980,6 +2013,12 @@ static const cmd_t cmds[] = {
      { INS_GET_NEXT_DATA, cmd_get_next_data },
      { INS_GET_BULK_DATA, cmd_get_bulk_data },
      { INS_VAULT, cmd_openpgp_vault },
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +    { INS_PQC_STATUS, cmd_pqc_status },
 +    { INS_PQC_LIST, cmd_pqc_list },
 +    { INS_PQC_KEY, cmd_pqc_key },

@@ -13,7 +13,6 @@ dependencies = ["pyscard>=2.0"]
 [project.scripts]
 pqcard-agent = "pqcard.agent:main"
 pqcard = "pqcard.bringup:main"
-pqcard-openpgp = "pqcard.openpgp:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

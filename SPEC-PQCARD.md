@@ -3,7 +3,7 @@
 Status: draft  
 Target hardware: LOLIN S2 Mini (ESP32-S2), CCID over native USB  
 Base: this `openpgp/` tree (pico-openpgp + pico-keys-sdk + mldsa-native)  
-Related: `../clean/` (original serial ML-DSA-65 demo), `host/src/pqcard/openpgp.py`, `composite_sign.c`
+Related: `../clean/` (original serial ML-DSA-65 demo)
 
 ## 1. Summary
 
@@ -25,9 +25,7 @@ ssh user@host
 ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 ```
 
-No gpg-agent, no OpenPGP key semantics, and no PGP keygrip is required for
-these keys. The existing OpenPGP functionality may remain available on the
-same card, but it is independent.
+No gpg-agent and no PGP keygrip is required for these keys.
 
 ## 2. Goals and non-goals
 
@@ -75,13 +73,10 @@ is not a base for the card.
 Already present:
 
 - USB CCID smart-card transport.
-- OpenPGP card application, PIN verification, UIF/button handling.
+- Card application, PIN verification, UIF/button handling.
 - Encrypted key container (`openpgp_key_container_*`).
-- On-card key generation for two OpenPGP composite suites:
-  - 30: ML-DSA-65 + Ed25519
-  - 31: ML-DSA-87 + Ed448
 - ML-DSA-65/87 and Ed25519/Ed448 signing.
-- Host PC/SC helper (`host/src/pqcard/openpgp.py`) with short APDUs and GET RESPONSE.
+- Host PC/SC helper (`host/src/pqcard/transport.py`) with short APDUs and GET RESPONSE.
 - Pinned ESP-IDF 5.5, pico-openpgp, pico-keys-sdk, mldsa-native.
 
 Implemented for this spec:
@@ -111,10 +106,6 @@ types, plus their cert variants:
 | `ssh-mldsa44-ed25519` | 44 | Ed25519 | `COMPSIG-MLDSA44-Ed25519-SHA512` | yes |
 | `ssh-mldsa87-p384` | 87 | ECDSA P-384 | `COMPSIG-MLDSA87-ECDSA-P384-SHA512` | no, explicit |
 
-The existing firmware suites 30/31 do **not** match either. Suite 30 uses
-ML-DSA-65 + Ed25519; suite 31 uses ML-DSA-87 + Ed448. They are OpenPGP
-suites and stay on the OpenPGP path.
-
 ## 4. Architecture
 
 ```text
@@ -127,7 +118,7 @@ suites and stay on the OpenPGP path.
               | CCID APDU
               v
      ESP32-S2 firmware
-       OpenPGP app + vendor PQC commands
+       CCID card applet + vendor PQC commands
        key container (flash, encrypted)
 ```
 
@@ -142,8 +133,7 @@ sign under an arbitrary label for an existing key.
 
 A key is described by:
 
-- `mode`: SSH composite (1) or standalone ECDSA (2). The OpenPGP suites keep
-  their own path.
+- `mode`: SSH composite (1) or standalone ECDSA (2).
 - `mldsa_level`: 44, 65, or 87 for composite keys; 0 for standalone keys.
 - `classical`: Ed25519, Ed448, ECDSA P-256, ECDSA P-384, or ECDSA P-521 for
   composite keys. Standalone mode currently accepts only ECDSA P-521.
@@ -276,11 +266,9 @@ two records cannot disagree.
 
 - 8 slots, numbered 0–7.
 - New EF range `0x1020..0x1027` (verify against `files.c` before merging).
-- Extend `composite_fid()`/`openpgp_key_container_supported()` to accept the
-  new range.
+- Extend `openpgp_key_container_supported()` to accept the new range.
 - Add the files to `files.c` with `FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH`,
   `FILE_EF_TRANSPARENT`, `ACL_NONE`.
-- The existing OpenPGP composite EFs `0x101E`/`0x101F` remain untouched.
 
 ### 6.3 APDUs
 
@@ -353,7 +341,7 @@ mldsa_pk_len(2) || mldsa_pk
    algorithm over `m'`. Returns `mldsa_sig || classical_sig` in SSH order.
 6. Standalone ECDSA mode: signs the 64-byte SHA-512 digest directly with
    ECDSA P-521. Returns only `classical_sig`.
-7. Increments the OpenPGP signature counter.
+7. Increments the signature counter.
 
 For ECDSA, return fixed-width `r || s` (one curve-size integer each), not DER.
 The agent converts to SSH `mpint`. For Ed25519/Ed448, return the raw signature.
@@ -410,17 +398,16 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
   button timeout, falling back to 30 seconds.
 - On button timeout, return `0x6600`, which the agent can distinguish from a bad
   PIN.
-- Increment the OpenPGP signature counter on each successful `PQC_SIGN`, and
-  fail the command if the counter cannot be updated.
+- Increment the signature counter on each successful `PQC_SIGN`, and fail the
+  command if the counter cannot be updated.
 
 ### 6.6 Build and file layout
 
 - Add `mldsa44` to the ESP-IDF component list in `firmware/sdk.patch` (currently
   only `mldsa65`/`mldsa87`).
 - Add `mldsa44` to the `REQUIRES` in the `src/openpgp/CMakeLists.txt` patch.
-- Add a new `pqc_sign.c`/`pqc_sign.h` for the SSH path. Keep
-  `composite_sign.c` for the OpenPGP suites. Add both to `prepare.sh` and the
-  build patch.
+- Add `pqc_sign.c`/`pqc_sign.h` for the SSH path and add both to
+  `prepare.sh` and the build patch.
 - Include all three ML-DSA levels:
   ```c
   #define MLD_CONFIG_API_PARAMETER_SET 44
@@ -432,8 +419,7 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
   `MBEDTLS_ECDSA_C` are already enabled.
 - Keep `USB_BUFFER_SIZE=5120`. The largest response is 4627 + 96 = 4723 bytes,
   which fits after the existing response-chaining logic.
-- Extend the static assert in `composite_sign.c` (or add an equivalent in
-  `pqc_sign.c`) to cover the new maximum.
+- Keep the static assert in `pqc_sign.c` covering the new maximum.
 
 ## 7. Host agent
 
@@ -443,8 +429,7 @@ The card never exports the private blob. `PQC_KEY` has no export operation.
   `pqcard-agent` and the `pqcard` management CLI; `nix build .#default` builds
   it.
 - One process owns the card in `SCARD_SHARE_EXCLUSIVE` mode.
-- Reuse the APDU/GET RESPONSE helper from `host/src/pqcard/openpgp.py`, factored
-  into a module.
+- Use the APDU/GET RESPONSE helpers in `host/src/pqcard/transport.py`.
 - Listen on a Unix socket, default
   `$XDG_RUNTIME_DIR/pqcard/agent.sock`, mode `0600`.
 - Control socket for the CLI, or a small JSON request/response protocol on a
@@ -721,9 +706,7 @@ blob. The card record does not distinguish generated from imported keys, so
 - Vendor INS in the existing OpenPGP AID vs a dedicated PQC AID. Phase 1 uses
   vendor INS for least code; phase 2 can split.
 - Number of slots (8 proposed) and FID range.
-- Whether to keep the OpenPGP suites 30/31 on the same card or move them to a
-  separate build/profile.
-- PIN sharing between the OpenPGP app and the SSH key store.
+- PIN sharing between the card applet and the SSH key store.
 - Agent implementation language: Python for phase 1, Rust/Go later if needed.
 - Whether `pqcard import` should parse OpenSSH private keys itself or require
   `ssh-add`.
@@ -732,7 +715,6 @@ blob. The card record does not distinguish generated from imported keys, so
 Resolved in the M1 review:
 
 - Import uses the slim private-material request; no extended APDUs are needed.
-- PQC signatures increment the OpenPGP signature counter and blink the green
-  LED like the OpenPGP path.
+- PQC signatures increment the signature counter and blink the green LED.
 - A per-key “no touch” flag is available only as the CLI’s
   `--unsafe-no-button`; the normal workflow does not expose it.

@@ -179,6 +179,12 @@ static int pqc_random(void *ctx, unsigned char *out, size_t size) {
     return 0;
 }
 
+/* Callback used by the native ML-DSA randomized signing API. */
+int randombytes(uint8_t *out, size_t size);
+int randombytes(uint8_t *out, size_t size) {
+    return pqc_random(NULL, out, size);
+}
+
 bool pqc_fid_supported(uint16_t fid) {
     return fid >= PQC_FID_FIRST && fid <= PQC_FID_LAST;
 }

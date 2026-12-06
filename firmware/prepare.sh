@@ -40,7 +40,7 @@ apply_patch() {
 apply_patch "$source_tree/pico-keys-sdk" "$root/firmware/sdk.patch"
 apply_patch "$source_tree/pico-keys-sdk" "$root/firmware/sdk-efuse.patch"
 apply_patch "$source_tree" "$root/firmware/pico-openpgp.patch"
-for file in composite_sign.c composite_sign.h pqc_sign.c pqc_sign.h; do
+for file in pqc_sign.c pqc_sign.h; do
     dest="$source_tree/src/openpgp/$file"
     if [[ -e "$dest" ]] && ! cmp -s "$root/$file" "$dest"; then
         echo "Staged source differs from $root/$file at $dest" >&2

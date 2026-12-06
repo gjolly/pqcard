@@ -5,8 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* SSH composite key slots. The existing OpenPGP composite EFs 0x101e/0x101f
- * remain reserved for suites 30/31. */
+/* SSH composite key slots. */
 #define PQC_SLOT_COUNT 8u
 #define PQC_FID_FIRST 0x1020u
 #define PQC_FID_LAST (PQC_FID_FIRST + PQC_SLOT_COUNT - 1u)
@@ -43,8 +42,8 @@
 
 bool pqc_fid_supported(uint16_t fid);
 
-/* Defined in openpgp.c. Unlike the OpenPGP UIF files, SSH composite keys
- * carry their presence requirement in the key record itself. */
+/* Defined in openpgp.c. Unlike the card's UIF files, SSH composite keys carry
+ * their presence requirement in the key record itself. */
 bool wait_button_pressed_required(bool required);
 
 int cmd_pqc_status(void);

@@ -14,7 +14,7 @@ pipx install "git+https://github.com/gjolly/pqcard.git@main#subdirectory=host"
 nix profile install github:gjolly/pqcard
 ```
 
-After installation, use the `pqcard`, `pqcard-agent`, and `pqcard-openpgp` commands directly.
+After installation, use the `pqcard` and `pqcard-agent` commands directly.
 
 ## Development
 

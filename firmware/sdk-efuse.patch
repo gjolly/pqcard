@@ -1,17 +1,42 @@
+diff --git a/config/esp32/components/pico-keys-sdk/CMakeLists.txt b/config/esp32/components/pico-keys-sdk/CMakeLists.txt
+index eb4cb57..dfd3995 100755
+--- a/config/esp32/components/pico-keys-sdk/CMakeLists.txt
++++ b/config/esp32/components/pico-keys-sdk/CMakeLists.txt
+@@ -14,6 +14,7 @@ set(PICOKEYS_REQUIRES
+     bootloader_support
+     app_update
+     esp_partition
++    esp_hw_support
+     spi_flash
+     esp_tinyusb
+     efuse
+@@ -56,3 +57,10 @@ idf_component_register(
+ )
+
+ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
++
++if(ENABLE_PQCARD AND NOT "${OPENPGP_HMAC_KEY_ID}" STREQUAL "")
++    if(NOT "${OPENPGP_HMAC_KEY_ID}" MATCHES "^[0-5]$")
++        message(FATAL_ERROR "OPENPGP_HMAC_KEY_ID must be one key block index from 0 to 5")
++    endif()
++    target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_HMAC_KEY_ID=${OPENPGP_HMAC_KEY_ID})
++endif()
+diff --git a/src/otp/otp_esp32.c b/src/otp/otp_esp32.c
+index e75ade7..2d52a80 100644
 --- a/src/otp/otp_esp32.c
 +++ b/src/otp/otp_esp32.c
 @@ -27,12 +27,24 @@
  #include "esp_efuse_table.h"
  #include "byte_array.h"
  
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +#include "sdkconfig.h"
 +#ifdef OPENPGP_HMAC_KEY_ID
 +#include "esp_hmac.h"
 +#endif
 +#if defined(CONFIG_SECURE_BOOT) || defined(CONFIG_SECURE_FLASH_ENC_ENABLED) || \
 +    defined(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK) || defined(CONFIG_NVS_ENCRYPTION)
-+#error "This OpenPGP profile requires an ESP-IDF boot configuration without automatic eFuse provisioning"
++#error "This PQCARD profile requires an ESP-IDF boot configuration without automatic eFuse provisioning"
 +#endif
 +#endif
 +
@@ -21,11 +46,11 @@
  uint8_t _otp_key_1[32] = {0};
  uint8_t _otp_key_2[32] = {0};
  
-+#ifndef ENABLE_OPENPGP_COMPOSITE
++#ifndef ENABLE_PQCARD
  static const uint8_t esp_secure_boot_digest[32] = {
      0x0c, 0x1e, 0xce, 0xf3, 0xb4, 0x8f, 0x4a, 0x81,
      0x45, 0x6c, 0x85, 0x39, 0x15, 0xcc, 0x05, 0x36,
-@@ -167,6 +179,8 @@
+@@ -167,6 +179,8 @@ static esp_err_t esp_disable_debug_interfaces(void) {
      return err;
  }
  
@@ -34,12 +59,12 @@
  static esp_err_t read_key_from_efuse(esp_efuse_block_t block, byte_array_t key) {
      const esp_efuse_desc_t **key_desc = esp_efuse_get_key(block);
      if (!key_desc) {
-@@ -180,6 +194,24 @@
+@@ -180,6 +194,24 @@ bool otp_platform_is_secure_boot_enabled(uint8_t *bootkey) {
          return false;
      }
  
-+#ifdef ENABLE_OPENPGP_COMPOSITE
-+    // The composite build only reports this state. It cannot change it.
++#ifdef ENABLE_PQCARD
++    // The PQCARD build only reports this state. It cannot change it.
 +    if (bootkey) {
 +        *bootkey = 0xff;
 +        for (esp_efuse_block_t block = EFUSE_BLK_KEY0; block < EFUSE_BLK_KEY_MAX; ++block) {
@@ -59,7 +84,7 @@
      uint8_t preferred = SECURE_BOOT_BOOTKEY_INDEX;
      if (preferred <= 2 && esp_find_secure_boot_block(preferred, NULL)
          && !esp_efuse_get_digest_revoke(preferred)) {
-@@ -198,11 +230,12 @@
+@@ -198,11 +230,12 @@ bool otp_platform_is_secure_boot_enabled(uint8_t *bootkey) {
          }
      }
      return false;
@@ -73,11 +98,11 @@
          return false;
      }
  
-@@ -218,6 +251,11 @@
+@@ -218,6 +251,11 @@ bool otp_platform_is_secure_boot_locked(void) {
  }
  
  int otp_platform_enable_secure_boot(uint8_t bootkey, bool secure_lock) {
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +    (void)bootkey;
 +    (void)secure_lock;
 +    return ESP_ERR_NOT_SUPPORTED;
@@ -85,15 +110,14 @@
      if (bootkey > 2) {
          return ESP_ERR_INVALID_ARG;
      }
-@@ -281,9 +319,40 @@
+@@ -281,9 +319,40 @@ int otp_platform_enable_secure_boot(uint8_t bootkey, bool secure_lock) {
      }
  
      return PICOKEYS_OK;
--}
 +#endif
 +}
 +
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +static const uint8_t *read_existing_user_key(esp_efuse_block_t block, uint8_t key[32]) {
 +    if (esp_efuse_get_key_purpose(block) != ESP_EFUSE_KEY_PURPOSE_USER ||
 +            esp_efuse_key_block_unused(block) || esp_efuse_get_key_dis_read(block)) {
@@ -102,11 +126,11 @@
 +    ESP_ERROR_CHECK(read_key_from_efuse(block, BYTE_ARRAY(key, 32)));
 +    static const uint8_t zero[32] = {0};
 +    return memcmp(key, zero, sizeof(zero)) == 0 ? NULL : key;
-+}
+ }
 +#endif
  
  void otp_platform_init(const uint8_t **otp_key_1_out, const uint8_t **otp_key_2_out) {
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +#ifdef OPENPGP_HMAC_KEY_ID
 +    const esp_efuse_block_t block = EFUSE_BLK_KEY0 + OPENPGP_HMAC_KEY_ID;
 +    static const uint8_t domain[] = "Pico OpenPGP ESP32-S2 storage root v1";
@@ -127,31 +151,9 @@
      esp_err_t ret = 0;
      uint16_t write_otp[2] = {0xFFFF, 0xFFFF};
  
-@@ -339,4 +408,5 @@
+@@ -339,4 +408,5 @@ void otp_platform_init(const uint8_t **otp_key_1_out, const uint8_t **otp_key_2_
              }
          }
      }
--}
 +#endif
-+}
---- a/config/esp32/components/pico-keys-sdk/CMakeLists.txt
-+++ b/config/esp32/components/pico-keys-sdk/CMakeLists.txt
-@@ -14,6 +14,7 @@
-     bootloader_support
-     app_update
-     esp_partition
-+    esp_hw_support
-     spi_flash
-     esp_tinyusb
-     efuse
-@@ -56,3 +57,10 @@
- )
- 
- idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
-+
-+if(ENABLE_OPENPGP_COMPOSITE AND NOT "${OPENPGP_HMAC_KEY_ID}" STREQUAL "")
-+    if(NOT "${OPENPGP_HMAC_KEY_ID}" MATCHES "^[0-5]$")
-+        message(FATAL_ERROR "OPENPGP_HMAC_KEY_ID must be one key block index from 0 to 5")
-+    endif()
-+    target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_HMAC_KEY_ID=${OPENPGP_HMAC_KEY_ID})
-+endif()
+ }

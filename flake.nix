@@ -36,11 +36,6 @@
             program = "${package}/bin/pqcard";
             meta.description = "PQCARD management CLI";
           };
-          pqcard-openpgp = {
-            type = "app";
-            program = "${package}/bin/pqcard-openpgp";
-            meta.description = "PQCARD OpenPGP provisioning tool";
-          };
         });
     };
 }

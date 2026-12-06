@@ -1,5 +1,5 @@
 diff --git a/cmake/deps.cmake b/cmake/deps.cmake
-index 8dbcf81..0324e70 100644
+index 8dbcf81..d16a41a 100644
 --- a/cmake/deps.cmake
 +++ b/cmake/deps.cmake
 @@ -122,6 +122,8 @@ if(USB_ITF_LWIP)
@@ -7,19 +7,19 @@ index 8dbcf81..0324e70 100644
  if(ENABLE_PQC)
      picokeys_sync_dep(mlkem_dep "${PICOKEYS_MLKEM_REPO}" "${PICOKEYS_MLKEM_REF}" "${MLKEM_PATH}")
 +endif()
-+if(ENABLE_PQC OR ENABLE_OPENPGP_COMPOSITE)
++if(ENABLE_PQC OR ENABLE_PQCARD)
      picokeys_sync_dep(mldsa_dep "${PICOKEYS_MLDSA_REPO}" "${PICOKEYS_MLDSA_REF}" "${MLDSA_PATH}")
  endif()
  if(ENABLE_LIBCVC)
 diff --git a/config/esp32/components/mldsa44/CMakeLists.txt b/config/esp32/components/mldsa44/CMakeLists.txt
-index 3936f49..beee52e 100644
+index 3936f49..a673882 100644
 --- a/config/esp32/components/mldsa44/CMakeLists.txt
 +++ b/config/esp32/components/mldsa44/CMakeLists.txt
 @@ -11,9 +11,16 @@ idf_component_register(
  )
  idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
  
-+if(ENABLE_OPENPGP_COMPOSITE)
++if(ENABLE_PQCARD)
 +    set(MLDSA_SHARED_MODE MLD_CONFIG_MULTILEVEL_NO_SHARED)
 +else()
 +    set(MLDSA_SHARED_MODE MLD_CONFIG_MULTILEVEL_WITH_SHARED)
@@ -29,19 +29,19 @@ index 3936f49..beee52e 100644
      MLD_CONFIG_PARAMETER_SET=44
 -    MLD_CONFIG_MULTILEVEL_WITH_SHARED
 +    ${MLDSA_SHARED_MODE}
-+    $<$<BOOL:${ENABLE_OPENPGP_COMPOSITE}>:MLD_CONFIG_REDUCE_RAM>
++    $<$<BOOL:${ENABLE_PQCARD}>:MLD_CONFIG_REDUCE_RAM>
      MLD_CONFIG_NAMESPACE_PREFIX=mldsa
  )
  
 diff --git a/config/esp32/components/mldsa65/CMakeLists.txt b/config/esp32/components/mldsa65/CMakeLists.txt
-index c46553a..9eeb428 100644
+index c46553a..42e6816 100644
 --- a/config/esp32/components/mldsa65/CMakeLists.txt
 +++ b/config/esp32/components/mldsa65/CMakeLists.txt
 @@ -11,9 +11,16 @@ idf_component_register(
  )
  idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
  
-+if(ENABLE_OPENPGP_COMPOSITE AND NOT ENABLE_PQC)
++if(ENABLE_PQCARD AND NOT ENABLE_PQC)
 +    set(MLDSA_SHARED_MODE MLD_CONFIG_MULTILEVEL_WITH_SHARED)
 +else()
 +    set(MLDSA_SHARED_MODE MLD_CONFIG_MULTILEVEL_NO_SHARED)
@@ -51,31 +51,31 @@ index c46553a..9eeb428 100644
      MLD_CONFIG_PARAMETER_SET=65
 -    MLD_CONFIG_MULTILEVEL_NO_SHARED
 +    ${MLDSA_SHARED_MODE}
-+    $<$<BOOL:${ENABLE_OPENPGP_COMPOSITE}>:MLD_CONFIG_REDUCE_RAM>
++    $<$<BOOL:${ENABLE_PQCARD}>:MLD_CONFIG_REDUCE_RAM>
      MLD_CONFIG_NAMESPACE_PREFIX=mldsa
  )
  
 diff --git a/config/esp32/components/mldsa87/CMakeLists.txt b/config/esp32/components/mldsa87/CMakeLists.txt
-index 6bf1e29..1637f4d 100644
+index 6bf1e29..2caf9d7 100644
 --- a/config/esp32/components/mldsa87/CMakeLists.txt
 +++ b/config/esp32/components/mldsa87/CMakeLists.txt
 @@ -14,6 +14,7 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
  target_compile_definitions(${COMPONENT_LIB} PRIVATE
      MLD_CONFIG_PARAMETER_SET=87
      MLD_CONFIG_MULTILEVEL_NO_SHARED
-+    $<$<BOOL:${ENABLE_OPENPGP_COMPOSITE}>:MLD_CONFIG_REDUCE_RAM>
++    $<$<BOOL:${ENABLE_PQCARD}>:MLD_CONFIG_REDUCE_RAM>
      MLD_CONFIG_NAMESPACE_PREFIX=mldsa
  )
  
 diff --git a/picokeys_sdk_import.cmake b/picokeys_sdk_import.cmake
-index 365212e..b189cf1 100644
+index 365212e..869b591 100644
 --- a/picokeys_sdk_import.cmake
 +++ b/picokeys_sdk_import.cmake
 @@ -76,6 +76,13 @@ if(ESP_PLATFORM)
          pico-keys-sdk/config/esp32/components/pico-keys-sdk
      )
      set(COMPONENTS ${PICOKEYS_COMPONENTS} pico-keys-sdk)
-+    if(ENABLE_OPENPGP_COMPOSITE)
++    if(ENABLE_PQCARD)
 +        list(APPEND EXTRA_COMPONENT_DIRS
 +            pico-keys-sdk/config/esp32/components/mldsa44
 +            pico-keys-sdk/config/esp32/components/mldsa65
@@ -86,7 +86,7 @@ index 365212e..b189cf1 100644
          list(APPEND EXTRA_COMPONENT_DIRS
              pico-keys-sdk/config/esp32/components/tinycbor
 diff --git a/src/compat/esp_compat.h b/src/compat/esp_compat.h
-index a49016b..19205bd 100644
+index a49016b..2523a4c 100644
 --- a/src/compat/esp_compat.h
 +++ b/src/compat/esp_compat.h
 @@ -43,7 +43,12 @@ static inline void task_wrapper(void *arg) {
@@ -94,7 +94,7 @@ index a49016b..19205bd 100644
      vTaskDelete(NULL);
  }
 -#define multicore_launch_func_core1(func) xTaskCreatePinnedToCore(task_wrapper, "core1", 4096*ITF_TOTAL*2, (void *)func, CONFIG_TINYUSB_TASK_PRIORITY - 2, &hcore1, ESP32_CORE1)
-+#ifdef ENABLE_OPENPGP_COMPOSITE
++#ifdef ENABLE_PQCARD
 +#define PICOKEYS_CARD_TASK_STACK_SIZE (64 * 1024)
 +#else
 +#define PICOKEYS_CARD_TASK_STACK_SIZE (4096 * ITF_TOTAL * 2)

@@ -27,8 +27,6 @@ ssh user@host                    # authenticate with a card key
 ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 ```
 
-The original OpenPGP card functionality still builds and runs on the same board, but it is a legacy, unsupported secondary mode; see [`docs/OPENPGP.md`](docs/OPENPGP.md).
-
 ## What you need
 
 - A LOLIN S2 Mini (ESP32-S2) and a USB-C **data** cable.
@@ -40,7 +38,7 @@ The original OpenPGP card functionality still builds and runs on the same board,
 
 ## Installation
 
-The host tools (`pqcard`, `pqcard-agent`, and `pqcard-openpgp`) are a small Python package. Install them on the machine that will talk to the card.
+The host tools (`pqcard` and `pqcard-agent`) are a small Python package. Install them on the machine that will talk to the card.
 
 ### Ubuntu / Debian
 
@@ -417,17 +415,30 @@ nix-shell
 OPENPGP_HMAC_KEY_ID= bash firmware/build.sh
 ```
 
-The default build uses zero eFuse key slots and the software storage fallback. For the optional hardware-backed storage root, see [`docs/OPENPGP.md`](docs/OPENPGP.md).
+The default build uses zero eFuse key slots and the software storage fallback. To use an `HMAC_UP` eFuse block as a hardware-backed storage root instead, record its block index and pass it as `OPENPGP_HMAC_KEY_ID` when building. The firmware checks that the block has the expected purpose and protections at startup. Use the same index on future builds for that board.
 
-The build output is in `pico-openpgp/build/`. Flash it with the same procedure as the release image, using the generated `flash_args`:
+The build output is in `pico-openpgp/build/`. Before flashing, load the project's ESP-IDF tools and inspect the read-only eFuse summary:
+
+```sh
+export IDF_TOOLS_PATH="$PWD/.idf-tools"
+source ./esp-idf/export.sh
+python -m espefuse --chip esp32s2 --port /dev/ttyACM0 summary
+```
+
+If you want to preserve the board's current contents, back up the full flash first. The backup may contain private keys:
+
+```sh
+python -m esptool --chip esp32s2 --port /dev/ttyACM0 \
+  --before no_reset --after no_reset read_flash 0 ALL ~/s2-mini-backup.bin
+```
+
+Then flash the build using the generated `flash_args`, with the same ROM-mode procedure as the release image:
 
 ```sh
 cd pico-openpgp/build
 esptool --chip esp32s2 --port /dev/ttyACM0 \
   --before no_reset --after no_reset write_flash @flash_args
 ```
-
-If you need to inspect fuses or back up the existing flash first, follow [`docs/OPENPGP.md` section 2](docs/OPENPGP.md#2-inspect-back-up-and-flash).
 
 ## Architecture
 
@@ -453,23 +464,17 @@ For a composite signature, the agent sends only the 64-byte SHA-512 digest of th
 m' = "CompositeAlgorithmSignatures2025" || label || 0x00 || SHA-512(data)
 ```
 
-ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'` with the curve hash. The host then encodes the component signatures in the standard SSH format. The card enforces the label, so the host cannot request a signature under a different label for an existing key. Each successful use also increments the OpenPGP signature counter and blinks the green LED.
+ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'` with the curve hash. The host then encodes the component signatures in the standard SSH format. The card enforces the label, so the host cannot request a signature under a different label for an existing key. Each successful use also increments the signature counter and blinks the green LED.
 
 ## Security notes
 
 - Private keys are generated on-card or imported once; there is no export command.
 - Signing uses PW1 and, by default, waits for the BOOT button. Generate, import, and delete use PW3.
 - Import sends only private material; the card derives the public key and the host rejects a mismatch. The agent imports into a free slot and never overwrites or deletes a card key. `pqcard import` asks before replacing an occupied slot, and `pqcard delete` asks before erasing one.
-- PIN retries and the encrypted key container follow the existing Pico OpenPGP storage design. See [`docs/OPENPGP.md`](docs/OPENPGP.md) for the optional HMAC eFuse-backed storage root.
+- PIN retries and the encrypted key container use the Pico OpenPGP storage design. The build section covers the optional HMAC eFuse-backed storage root.
 - `keygen --unsafe-no-button` exists only for development and prints a warning.
 - The standalone `ecdsa-sha2-nistp521` key type is classical-only and is not post-quantum. It exists so users can keep a hardware-backed key while server and distro support for composite ML-DSA catches up.
 - This firmware has not been audited for production use.
-
-## Legacy OpenPGP mode (unsupported)
-
-PQCARD's primary purpose is SSH. The same board can also act as an OpenPGP smart card, with its own keys and a separate interface. That mode is kept for compatibility only: it is not the primary intended use and is not supported.
-
-The old build and usage notes are in [`docs/OPENPGP.md`](docs/OPENPGP.md) for reference, without support.
 
 ## Development and tests
 
@@ -488,12 +493,10 @@ uv run pytest
 | Path | Purpose |
 | --- | --- |
 | `pqc_sign.c` / `pqc_sign.h` | SSH composite key slots and APDUs |
-| `composite_sign.c` / `composite_sign.h` | Legacy OpenPGP composite suites 30/31 |
 | `firmware/` | Pinned build and patch workflow |
 | `host/src/pqcard/bringup.py` | Management CLI (`pqcard`) |
 | `host/src/pqcard/agent.py` | SSH agent (`pqcard-agent`) |
 | `host/src/pqcard/keyfile.py` | OpenSSH private-key and ADD_IDENTITY parsing |
-| `host/src/pqcard/openpgp.py` | OpenPGP provisioning tool (`pqcard-openpgp`) |
 | `host/src/pqcard/transport.py` | Shared PC/SC APDU and response helpers |
 | `host/src/pqcard/encoding.py` | SSH encoding helpers |
 | `host/tests/` | Host-side unit and integration tests |
@@ -502,12 +505,10 @@ uv run pytest
 | `nix/module.nix` | NixOS module for the systemd user service |
 | `SPEC-PQCARD.md` | Design and APDU contract |
 | `docs/*-VALIDATION.md` | Hardware validation records |
-| `docs/OPENPGP.md` | Legacy OpenPGP firmware guide |
 
 ### Documentation
 
 - [`SPEC-PQCARD.md`](SPEC-PQCARD.md): design, key records, APDU contract.
-- [`docs/OPENPGP.md`](docs/OPENPGP.md): legacy OpenPGP mode and build details.
 - [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md): firmware and signing.
 - [`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md): SSH agent.
 - [`docs/M3-VALIDATION.md`](docs/M3-VALIDATION.md): import and CLI.

@@ -2,34 +2,27 @@
 
 Python package for the PQCARD SSH agent and management CLI.
 
-## NixOS
+## Installation
 
-From the repository root:
+The main [project README](https://github.com/gjolly/pqcard#installation) covers installation. In short:
 
 ```sh
-nix run .#default -- --reader "your reader name"
-nix run .#pqcard -- --reader "your reader name" status
-nix run .#pqcard -- --reader "your reader name" keygen --alg ssh-mldsa44-ed25519
-nix run .#pqcard-openpgp -- --suite 30 provision suite30.pgp
+# Ubuntu / Debian
+pipx install "git+https://github.com/gjolly/pqcard.git@main#subdirectory=host"
+
+# NixOS
+nix profile install github:gjolly/pqcard
 ```
 
-`nix build .#default` builds the package and runs the test suite. The package
-also installs a systemd user unit (`lib/systemd/user/pqcard-agent.service`) and
-an `environment.d` snippet; the flake exports `nixosModules.default` to wire
-them up through `services.pqcard-agent.enable`.
+After installation, use the `pqcard`, `pqcard-agent`, and `pqcard-openpgp` commands directly.
 
-## Other systems
+## Development
 
 From this directory:
 
 ```sh
 uv sync
-uv run pqcard-agent --reader "your reader name"
-uv run pqcard --reader "your reader name" status
-uv run pqcard --reader "your reader name" import ~/.ssh/id_mldsa87_p384
-uv run pqcard-openpgp --suite 30 provision suite30.pgp
+uv run pytest
 ```
 
-`pyscard` is the only runtime Python dependency. On Linux it is built from source, so
-`swig`, `pkg-config`, and the PC/SC development headers must be installed.
-macOS and Windows ship the PC/SC library with the OS.
+`pyscard` is the only runtime Python dependency. On Linux it is built from source, so `swig`, `pkg-config`, and the PC/SC development headers must be installed. macOS and Windows ship the PC/SC library with the OS.

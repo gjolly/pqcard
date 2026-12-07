@@ -519,18 +519,23 @@ def execute_lockdown(
     verify_ccid: bool = True,
     reader_name: str | None = None,
     port_timeout: float = 15.0,
-    reconnect_timeout: float = 30.0,
+    reconnect_timeout: float = 60.0,
     runner: Callable[
         [Sequence[str]], subprocess.CompletedProcess[str]
     ] = _run_subprocess,
     wait_port_fn: Callable[[str], None] | None = None,
     input_fn: Callable[[str], str] = input,
     ccid_status_fn: Callable[[], bringup.StatusInfo] | None = None,
+    progress_fn: Callable[[str], None] | None = None,
 ) -> LockdownResult:
     """Inspect, validate, plan, and (when ``confirm=True``) execute Phase 1 lockdown."""
     flash_spec = resolve_flash_spec(build_dir=build_dir, flash_image=flash_image)
     if confirm and serial is None:
         raise ValueError("--confirm requires --serial <DEVICE_MAC>")
+
+    def _emit(message: str) -> None:
+        if progress_fn is not None:
+            progress_fn(message)
 
     def _default_port_wait(dev: str) -> None:
         wait_for_serial_port(dev, timeout=port_timeout)
@@ -564,6 +569,11 @@ def execute_lockdown(
 
         fe_key = bundle.flash_encryption_key.read_bytes()
         bm = plan.block_map
+        _emit(
+            f"Burning eFuses: BLOCK_KEY{bm['hmac_up']} (HMAC_UP), "
+            f"BLOCK_KEY{bm['flash_encryption_key_1']}/"
+            f"BLOCK_KEY{bm['flash_encryption_key_2']} (XTS_AES_256_KEY_1/2)..."
+        )
         with tempfile.TemporaryDirectory(prefix="pqcard-burn-") as tmp:
             os.chmod(tmp, 0o700)
             tmp_dir = Path(tmp)
@@ -600,6 +610,7 @@ def execute_lockdown(
             )
 
         # Wait for ROM USB CDC-ACM re-enumeration after espefuse burn-key.
+        _emit("eFuse burn succeeded; verifying post-burn espefuse summary...")
         port_wait(port)
         post_summary = read_efuse_summary(port, runner=runner)
         if post_summary.crypt_cnt != 0:
@@ -608,6 +619,7 @@ def execute_lockdown(
             )
 
         # Wait for ROM USB CDC-ACM re-enumeration before esptool operations.
+        _emit(f"Wiping part0 (0x{PART0_OFFSET:x}, 0x{PART0_SIZE:x} bytes)...")
         port_wait(port)
         runner(
             [
@@ -627,6 +639,7 @@ def execute_lockdown(
         )
 
         if flash_spec is not None:
+            _emit("Flashing PQCARD_LOCKDOWN=1 firmware...")
             flash_cmd: list[str] = [
                 "esptool",
                 "--chip",
@@ -651,6 +664,12 @@ def execute_lockdown(
 
     ccid_status: bringup.StatusInfo | None = None
     if verify_ccid and flash_spec is not None:
+        _emit(
+            "eFuse burn and firmware flash complete. "
+            "Press the RST button (or unplug/replug USB) to exit ROM download "
+            f"mode and boot the new firmware (waiting up to {reconnect_timeout:.0f}s "
+            "for CCID)..."
+        )
         if ccid_status_fn is not None:
             ccid_status = ccid_status_fn()
         else:

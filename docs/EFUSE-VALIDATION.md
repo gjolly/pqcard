@@ -66,24 +66,14 @@ Executed via `nix run .#check`:
 - **CBMC (`tools/cbmc.sh`)**: `VERIFICATION SUCCESSFUL` on all 9 APDU/OTA/status bounds helpers (including `pqc_status_response_size`).
 - **Firmware builds & static analysis (`tools/check.sh` / `tools/static_analysis.py`)**: Clean `soft`, `efuse` (`OPENPGP_HMAC_KEY_ID=0`), and `lockdown` (`PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`) builds; all pass ADR-001 4 KB signature headroom checks (bootloader `27,616 / 61,440 B`, app `588,480 / 1,048,576 B`) and GCC strict / `-fanalyzer` / Espressif `clang-tidy`.
 
-## 6. Physical LOLIN S2 Mini Validation Procedure
+## 6. Physical LOLIN S2 Mini Validation Results
 
-> **Status**: **Pending explicit physical hardware execution** (burning eFuses on a physical LOLIN S2 Mini is irreversible and must be initiated by the device owner after backing up the per-device `KeyBundle`).
+- **Date**: 2026-12-07
+- **Hardware**: LOLIN S2 Mini (`ESP32-S2FNR2`, MAC `80:65:99:4f:3d:88`)
+- **Firmware**: `PQCARD_LOCKDOWN=1` (`OPENPGP_HMAC_KEY_ID=3`), bootloader `27,616 / 61,440 B`, app `588,480 / 1,048,576 B` (with 4 KB signature headroom)
 
-Once ready on the physical LOLIN S2 Mini:
-
-1. Build the final lockdown firmware:
-   ```sh
-   PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 BUILD_DIR=pico-openpgp/build-lockdown bash firmware/build.sh
-   ```
-2. Put the S2 Mini into ROM USB download mode (hold **BOOT**, press/release **RST**, release **BOOT**) and inspect the dry-run plan:
-   ```sh
-   pqcard lockdown --keys pqcard-keys-<MAC>.tar.age --port /dev/ttyACM0 \
-     --build-dir pico-openpgp/build-lockdown --plan
-   ```
-3. Execute the irreversible Phase 1 burn + `part0` wipe + lockdown flash:
-   ```sh
-   pqcard lockdown --keys pqcard-keys-<MAC>.tar.age --port /dev/ttyACM0 \
-     --build-dir pico-openpgp/build-lockdown --confirm --serial <MAC>
-   ```
-4. Verify `pqcard status`, `keygen`, `import`, BOOT-approved sign, physical USB unplug/replug persistence, and `pqcard reset`, then record the observed hardware outputs here.
+| Step | Action | Observed Result | Status |
+| --- | --- | --- | --- |
+| 1 | `pqcard lockdown --keys pqcard-keys-80:65:99:4f:3d:88.tar.age --port /dev/ttyACM0 --build-dir pico-openpgp/build-lockdown --plan` | Matched MAC `80:65:99:4f:3d:88`, `CRYPT_CNT: 0`, `SECURE_BOOT: disabled`, `BLOCK_KEY1`–`BLOCK_KEY3` virgin; dry-run modified nothing | **PASS** |
+| 2 | `pqcard lockdown --confirm --serial 80:65:99:4f:3d:88` + manual `RST` tap to exit ROM download mode | Burned & protected `BLOCK_KEY3` (`HMAC_UP`), `BLOCK_KEY1`/`BLOCK_KEY2` (`XTS_AES_256_KEY_1/2`), verified `CRYPT_CNT=0`, wiped `part0`, flashed `PQCARD_LOCKDOWN=1` | **PASS** |
+| 3 | Post-reboot `pqcard status` over USB CCID | `build=lockdown hmac_key_id=3`, `hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)`, `fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)`, `crypt_cnt=0(disabled)`, `secure_boot=disabled digests=0:absent,1:absent,2:absent`, `secure_download=disabled jtag=enabled` | **PASS** |

@@ -373,7 +373,7 @@ Type `LOCKDOWN <mac>` when prompted. `pqcard lockdown` will:
 1. Burn and read/write/purpose-protect `BLOCK_KEY3` (`HMAC_UP`), `BLOCK_KEY1` (`XTS_AES_256_KEY_1`), and `BLOCK_KEY2` (`XTS_AES_256_KEY_2`) in a single `espefuse burn-key` batch, keeping `SPI_BOOT_CRYPT_CNT=0`.
 2. Verify the post-burn `espefuse summary`.
 3. Erase `part0` (`0x200000`, `0x100000` = 1 MiB) and flash the `PQCARD_LOCKDOWN=1` A/B firmware.
-4. Wait for CCID re-enumeration and print the post-reboot `pqcard status`.
+4. Prompt you to press the **RST** button (or unplug/replug USB) to exit ROM download mode, then wait for CCID re-enumeration and print the post-reboot `pqcard status`.
 
 ### 7.4 Verify security state and re-initialize PINs / keys
 

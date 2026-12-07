@@ -1101,8 +1101,8 @@ def build_parser() -> argparse.ArgumentParser:
     lock.add_argument(
         "--reconnect-timeout",
         type=float,
-        default=30.0,
-        help="timeout waiting for post-flash CCID enumeration (default: 30s)",
+        default=60.0,
+        help="timeout waiting for post-flash CCID enumeration (default: 60s)",
     )
 
     return parser
@@ -1252,6 +1252,10 @@ def command_keys(raw_args: object) -> int:
     raise ValueError(f"unknown keys subcommand: {sub!r}")
 
 
+def _print_lockdown_progress(message: str) -> None:
+    print(message, flush=True)
+
+
 def command_lockdown(raw_args: object) -> int:
     from . import lockdown
 
@@ -1269,6 +1273,7 @@ def command_lockdown(raw_args: object) -> int:
         reader_name=args.reader,
         port_timeout=args.port_timeout,
         reconnect_timeout=args.reconnect_timeout,
+        progress_fn=_print_lockdown_progress,
     )
     print(lockdown.format_lockdown_plan(result.plan))
     if not args.confirm:

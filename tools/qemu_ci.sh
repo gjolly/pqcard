@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Canonical PQCARD QEMU ESP32-S2 integration CI entry point.
+# Run via: nix run .#qemu-ci -- [TARGET]
+#
+# Targets:
+#   default   Build/verify pinned QEMU + PQCARD 4MB flash, run PQCARD UART0 boot
+#             & BOOT-button acceptance and Linux KVM USB/IP ROM tests
+#   boot      Run PQCARD UART0 boot & BOOT-button acceptance only
+#   rom-usb   Run Linux KVM USB/IP ROM enumeration, esptool transfer & reconnect
+#   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval test (WIP)
+#
+# Environment overrides:
+#   QEMU_SRC        Local git checkout of ESP32-S2 QEMU (verified against nix/qemu-pin.json)
+#   QEMU_BUILD_DIR  Prebuilt QEMU build directory containing qemu-system-xtensa and pc-bios/
+#   PQCARD_FLASH    Pre-merged 4MB PQCARD flash image (skips firmware build)
+set -euo pipefail
+
+if [[ -n "${PQCARD_ROOT:-}" ]]; then
+    ROOT="$PQCARD_ROOT"
+elif git rev-parse --show-toplevel >/dev/null 2>&1; then
+    ROOT="$(git rev-parse --show-toplevel)"
+else
+    ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+cd "$ROOT"
+
+TARGET="${1:-default}"
+PIN_FILE="$ROOT/nix/qemu-pin.json"
+WORK="$ROOT/build-qemu-ci"
+mkdir -p "$WORK"
+
+PIN_REPO="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repo"])' "$PIN_FILE")"
+PIN_BRANCH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$PIN_FILE")"
+PIN_REV="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rev"])' "$PIN_FILE")"
+
+echo "==> PQCARD QEMU CI (pinned QEMU rev: $PIN_REV)"
+
+ensure_qemu() {
+    if [[ -n "${QEMU_BUILD_DIR:-}" && -x "$QEMU_BUILD_DIR/qemu-system-xtensa" ]]; then
+        echo "==> Using prebuilt QEMU_BUILD_DIR=$QEMU_BUILD_DIR"
+        QEMU_BUILD="$(cd -- "$QEMU_BUILD_DIR" && pwd)"
+        return
+    fi
+
+    local src_dir
+    if [[ -n "${QEMU_SRC:-}" ]]; then
+        src_dir="$(cd -- "$QEMU_SRC" && pwd)"
+        local actual_rev
+        actual_rev="$(git -C "$src_dir" rev-parse HEAD)"
+        if [[ "$actual_rev" != "$PIN_REV" && "${PQCARD_ALLOW_UNPINNED_QEMU:-0}" != "1" ]]; then
+            echo "ERROR: QEMU_SRC ($src_dir) is at $actual_rev, expected pinned $PIN_REV" >&2
+            echo "       Set PQCARD_ALLOW_UNPINNED_QEMU=1 to override." >&2
+            exit 1
+        fi
+        echo "==> Verified local QEMU_SRC at pinned rev $actual_rev"
+    else
+        src_dir="$WORK/qemu-src"
+        if [[ ! -d "$src_dir/.git" ]]; then
+            echo "==> Cloning pinned QEMU from $PIN_REPO ($PIN_BRANCH @ $PIN_REV)"
+            git clone --branch "$PIN_BRANCH" "$PIN_REPO" "$src_dir"
+        fi
+        if [[ "$(git -C "$src_dir" rev-parse HEAD)" != "$PIN_REV" ]]; then
+            git -C "$src_dir" fetch origin "$PIN_REV"
+            git -C "$src_dir" checkout --detach "$PIN_REV"
+        fi
+    fi
+
+    QEMU_BUILD="$WORK/qemu-build"
+    mkdir -p "$QEMU_BUILD"
+    if [[ ! -f "$QEMU_BUILD/build.ninja" ]]; then
+        echo "==> Configuring QEMU (xtensa-softmmu) in $QEMU_BUILD"
+        (cd "$QEMU_BUILD" && "$src_dir/configure" --target-list=xtensa-softmmu --disable-werror --disable-docs)
+    fi
+    echo "==> Building qemu-system-xtensa and esp-qtest"
+    ninja -C "$QEMU_BUILD" -j"$(nproc)" qemu-system-xtensa tests/qtest/esp/esp-qtest
+}
+
+ensure_pqcard_flash() {
+    if [[ -n "${PQCARD_FLASH:-}" && -f "$PQCARD_FLASH" ]]; then
+        FLASH_IMG="$(cd -- "$(dirname -- "$PQCARD_FLASH")" && pwd)/$(basename -- "$PQCARD_FLASH")"
+        echo "==> Using PQCARD_FLASH=$FLASH_IMG"
+        return
+    fi
+
+    local fw_build="$WORK/fw-build"
+    if [[ ! -f "$fw_build/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        echo "==> Building PQCARD firmware via firmware/build.sh into $fw_build"
+        BUILD_DIR="$fw_build" bash "$ROOT/firmware/build.sh"
+    fi
+
+    FLASH_IMG="$WORK/pqcard-4mb.bin"
+    echo "==> Merging 4MB flash image via esptool merge-bin"
+    (cd "$fw_build" && esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$FLASH_IMG" @flash_args)
+}
+
+ensure_qemu
+ensure_pqcard_flash
+
+RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
+ulimit -c 0
+
+case "$TARGET" in
+    boot)
+        python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
+            "$WORK/run-boot-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        ;;
+    rom-usb)
+        python3 "$ROOT/tools/qemu/test_usbip_rom.py" \
+            "$WORK/run-rom-usb-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        ;;
+    normal)
+        python3 "$ROOT/tools/qemu/test_pqcard_normal.py" \
+            "$WORK/run-normal-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        ;;
+    default|all)
+        python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
+            "$WORK/run-boot-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        python3 "$ROOT/tools/qemu/test_usbip_rom.py" \
+            "$WORK/run-rom-usb-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        ;;
+    *)
+        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal)" >&2
+        exit 2
+        ;;
+esac

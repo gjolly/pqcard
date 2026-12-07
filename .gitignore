@@ -1,6 +1,7 @@
 /pico-openpgp/
 /esp-idf/
 /.idf-tools/
+/build-qemu-ci/
 /host/lib/
 /result
 /.codeql/

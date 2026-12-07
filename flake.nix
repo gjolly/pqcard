@@ -80,6 +80,10 @@
         let
           pkgs = import nixpkgs { inherit system; };
           tools = toolsFor(pkgs);
+          qemuVm = import ./nix/qemu-vm.nix {
+            inherit pkgs;
+            pqcardPkg = self.packages.${system}.default;
+          };
           codeql = (import nixpkgs {
             inherit system;
             config.allowUnfree = true;
@@ -104,6 +108,18 @@
               echo "CodeQL shell: python3 tools/codeql_check.py"
             '';
           };
+          qemu-ci = pkgs.mkShell {
+            packages = tools.packages ++ qemuVm.qemuBuildDeps ++ qemuVm.vmTools;
+            shellHook = ''
+              ${shellHook}
+              export VM_KERNEL="${qemuVm.vmKernel}"
+              export VM_INITRD="${qemuVm.vmInitrd}"
+              export VM_QEMU_X86="${qemuVm.vmQemuX86}"
+              export VM_PATH_EXTRA="${qemuVm.vmPathExtra}"
+              export VM_CCID_DRIVERS="${qemuVm.vmCcidDrivers}"
+              echo "PQCARD QEMU CI shell: bash tools/qemu_ci.sh"
+            '';
+          };
         });
 
       apps = forAllSystems (system:
@@ -111,6 +127,10 @@
           pkgs = import nixpkgs { inherit system; };
           package = self.packages.${system}.default;
           tools = toolsFor pkgs;
+          qemuVm = import ./nix/qemu-vm.nix {
+            inherit pkgs;
+            pqcardPkg = package;
+          };
           check = pkgs.writeShellApplication {
             name = "pqcard-check";
             runtimeInputs = tools.packages;
@@ -118,6 +138,20 @@
               export PATH="${tools.pythonEnv}/bin:$PATH"
               export LD_LIBRARY_PATH="${tools.libraryPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               exec bash ${./tools/check.sh} "$@"
+            '';
+          };
+          qemuCi = pkgs.writeShellApplication {
+            name = "pqcard-qemu-ci";
+            runtimeInputs = tools.packages ++ qemuVm.qemuBuildDeps ++ qemuVm.vmTools;
+            text = ''
+              export PATH="${tools.pythonEnv}/bin:$PATH"
+              export LD_LIBRARY_PATH="${tools.libraryPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              export VM_KERNEL="${qemuVm.vmKernel}"
+              export VM_INITRD="${qemuVm.vmInitrd}"
+              export VM_QEMU_X86="${qemuVm.vmQemuX86}"
+              export VM_PATH_EXTRA="${qemuVm.vmPathExtra}"
+              export VM_CCID_DRIVERS="${qemuVm.vmCcidDrivers}"
+              exec bash ${./tools/qemu_ci.sh} "$@"
             '';
           };
         in
@@ -136,6 +170,11 @@
             type = "app";
             program = "${check}/bin/pqcard-check";
             meta.description = "Run the PQCARD host and firmware static-analysis suite";
+          };
+          qemu-ci = {
+            type = "app";
+            program = "${qemuCi}/bin/pqcard-qemu-ci";
+            meta.description = "Run PQCARD QEMU ESP32-S2 integration tests against the pinned emulator";
           };
         });
 

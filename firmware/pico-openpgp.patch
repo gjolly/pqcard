@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 313b15a..1603721 100644
+index 313b15a..c86ffc3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -25,6 +25,8 @@ set(USB_PID 0x10FF)
@@ -11,12 +11,57 @@ index 313b15a..1603721 100644
      include($ENV{IDF_PATH}/tools/cmake/project.cmake)
  else()
      if(NOT ENABLE_EMULATION)
-@@ -52,6 +54,15 @@ set(USB_ITF_WCID 1)
+@@ -52,6 +54,60 @@ set(USB_ITF_WCID 1)
  set(ENABLE_LIBCVC 1)
  include(pico-keys-sdk/picokeys_sdk_import.cmake)
  SET_BUILD_NUMBER("${CMAKE_CURRENT_LIST_DIR}")
 +if(ENABLE_PQCARD)
 +    add_compile_definitions(ENABLE_PQCARD=1 USB_BUFFER_SIZE=5120u)
++    if(NOT DEFINED PQCARD_EFUSE_SB_BLOCK)
++        set(PQCARD_EFUSE_SB_BLOCK 0)
++    endif()
++    if(NOT DEFINED PQCARD_EFUSE_FE_BLOCK_1)
++        set(PQCARD_EFUSE_FE_BLOCK_1 1)
++    endif()
++    if(NOT DEFINED PQCARD_EFUSE_FE_BLOCK_2)
++        set(PQCARD_EFUSE_FE_BLOCK_2 2)
++    endif()
++    if(NOT DEFINED PQCARD_EFUSE_HMAC_BLOCK)
++        set(PQCARD_EFUSE_HMAC_BLOCK 3)
++    endif()
++    foreach(_blk_var PQCARD_EFUSE_SB_BLOCK PQCARD_EFUSE_FE_BLOCK_1 PQCARD_EFUSE_FE_BLOCK_2 PQCARD_EFUSE_HMAC_BLOCK)
++        if(NOT "${${_blk_var}}" MATCHES "^[0-5]$")
++            message(FATAL_ERROR "${_blk_var} must be one key block index from 0 to 5 (got '${${_blk_var}}')")
++        endif()
++    endforeach()
++    set(_pqcard_efuse_blocks
++        "${PQCARD_EFUSE_SB_BLOCK}"
++        "${PQCARD_EFUSE_FE_BLOCK_1}"
++        "${PQCARD_EFUSE_FE_BLOCK_2}"
++        "${PQCARD_EFUSE_HMAC_BLOCK}"
++    )
++    set(_pqcard_efuse_blocks_unique ${_pqcard_efuse_blocks})
++    list(REMOVE_DUPLICATES _pqcard_efuse_blocks_unique)
++    list(LENGTH _pqcard_efuse_blocks _pqcard_blocks_len)
++    list(LENGTH _pqcard_efuse_blocks_unique _pqcard_blocks_unique_len)
++    if(NOT _pqcard_blocks_len EQUAL _pqcard_blocks_unique_len)
++        message(FATAL_ERROR "PQCARD eFuse block-map collision: SB=${PQCARD_EFUSE_SB_BLOCK}, FE1=${PQCARD_EFUSE_FE_BLOCK_1}, FE2=${PQCARD_EFUSE_FE_BLOCK_2}, HMAC=${PQCARD_EFUSE_HMAC_BLOCK}")
++    endif()
++    add_compile_definitions(
++        PQCARD_EFUSE_SB_BLOCK=${PQCARD_EFUSE_SB_BLOCK}
++        PQCARD_EFUSE_FE_BLOCK_1=${PQCARD_EFUSE_FE_BLOCK_1}
++        PQCARD_EFUSE_FE_BLOCK_2=${PQCARD_EFUSE_FE_BLOCK_2}
++        PQCARD_EFUSE_HMAC_BLOCK=${PQCARD_EFUSE_HMAC_BLOCK}
++    )
++    if(PQCARD_LOCKDOWN)
++        if(NOT DEFINED OPENPGP_HMAC_KEY_ID OR "${OPENPGP_HMAC_KEY_ID}" STREQUAL "")
++            set(OPENPGP_HMAC_KEY_ID "${PQCARD_EFUSE_HMAC_BLOCK}" CACHE STRING "HMAC eFuse key block index" FORCE)
++        endif()
++        if(NOT "${OPENPGP_HMAC_KEY_ID}" STREQUAL "${PQCARD_EFUSE_HMAC_BLOCK}")
++            message(FATAL_ERROR "PQCARD_LOCKDOWN requires OPENPGP_HMAC_KEY_ID=${PQCARD_EFUSE_HMAC_BLOCK} (got '${OPENPGP_HMAC_KEY_ID}')")
++        endif()
++        add_compile_definitions(PQCARD_LOCKDOWN=1)
++    endif()
 +    if(PQCARD_TEST_CRASH_ON_BOOT)
 +        add_compile_definitions(PQCARD_TEST_CRASH_ON_BOOT=1)
 +    endif()
@@ -28,10 +73,10 @@ index 313b15a..1603721 100644
  if(NOT ESP_PLATFORM)
      set(SOURCES ${PICOKEYS_SOURCES})
 diff --git a/src/openpgp/CMakeLists.txt b/src/openpgp/CMakeLists.txt
-index 595f7ca..fb06ac6 100644
+index 595f7ca..dd264bb 100644
 --- a/src/openpgp/CMakeLists.txt
 +++ b/src/openpgp/CMakeLists.txt
-@@ -1,7 +1,8 @@
+@@ -1,11 +1,18 @@
 +list(APPEND SOURCES pqc_sign.c pqc_update.c)
  idf_component_register(
      SRCS ${SOURCES}
@@ -41,6 +86,16 @@ index 595f7ca..fb06ac6 100644
  )
  if(OPENPGP_TEST_INIT_LEGACY_PIN)
      target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_TEST_INIT_LEGACY_PIN=1)
+ endif()
++if(ENABLE_PQCARD AND NOT "${OPENPGP_HMAC_KEY_ID}" STREQUAL "")
++    if(NOT "${OPENPGP_HMAC_KEY_ID}" MATCHES "^[0-5]$")
++        message(FATAL_ERROR "OPENPGP_HMAC_KEY_ID must be one key block index from 0 to 5")
++    endif()
++    target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_HMAC_KEY_ID=${OPENPGP_HMAC_KEY_ID})
++endif()
+ if(ENABLE_ADMINLESS_MODE)
+     target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_ADMINLESS_MODE=1)
+ endif()
 diff --git a/src/openpgp/files.c b/src/openpgp/files.c
 index 38bff2c..5ad8ab5 100644
 --- a/src/openpgp/files.c
@@ -135,7 +190,7 @@ index 0401561..00aa2b5 100644
          return openpgp_vault_backup_authorized(OPENPGP_VAULT_APP_OPENPGP);
      }
 diff --git a/src/openpgp/openpgp.c b/src/openpgp/openpgp.c
-index 4eb7a58..31ebf01 100644
+index 4eb7a58..3bcabb2 100644
 --- a/src/openpgp/openpgp.c
 +++ b/src/openpgp/openpgp.c
 @@ -22,6 +22,10 @@
@@ -149,7 +204,7 @@ index 4eb7a58..31ebf01 100644
  #include "serial.h"
  #include "version.h"
  #include "random.h"
-@@ -300,28 +304,47 @@ char atr_openpgp[] = {
+@@ -300,23 +304,38 @@ char atr_openpgp[] = {
  int openpgp_process_apdu(void);
  
  extern uint32_t board_button_read(void);
@@ -192,16 +247,7 @@ index 4eb7a58..31ebf01 100644
  void signal_private_key_use(uint16_t uif_fid) {
  #ifndef ENABLE_EMULATION
      file_t *ef = file_search_by_fid(uif_fid, NULL, SPECIFY_ANY);
-     if (ef == NULL || ef->data == NULL || file_get_data(ef)[0] == 0) {
-+#ifdef ENABLE_PQCARD
-+        led_blink_n_times(2, LED_COLOR_GREEN, 100, 100);
-+#else
-         led_blink_n_times(3, LED_COLOR_GREEN, 100, 100);
-+#endif
-     }
- #else
-     (void)uif_fid;
-@@ -486,6 +509,15 @@ void scan_files_openpgp(void) {
+@@ -486,6 +505,15 @@ void scan_files_openpgp(void) {
              file_put_data(ef, CONST_BYTE_ARRAY(def, sizeof(def)));
          }
      }
@@ -217,7 +263,7 @@ index 4eb7a58..31ebf01 100644
      if ((ef = file_search_by_fid(EF_KDF, NULL, SPECIFY_ANY))) {
          if (!ef->data) {
              printf("KDF is empty. Initializing to default\r\n");
-@@ -1250,12 +1282,18 @@ static void init_openpgp(void) {
+@@ -1250,12 +1278,18 @@ static void init_openpgp(void) {
      algo_aut = EF_ALGO_PRIV3;
      pk_dec = EF_PK_DEC;
      pk_aut = EF_PK_AUT;
@@ -236,7 +282,7 @@ index 4eb7a58..31ebf01 100644
      has_pw1 = has_pw2 = has_pw3 = false;
      algo_dec = EF_ALGO_PRIV2;
      algo_aut = EF_ALGO_PRIV3;
-@@ -1959,6 +1997,13 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
+@@ -1959,6 +1993,13 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
  #define INS_TERMINATE_DF    0xE6
  #define INS_VERSION         0xF1
  #define INS_VAULT           0xF2
@@ -250,7 +296,7 @@ index 4eb7a58..31ebf01 100644
  
  static const cmd_t cmds[] = {
      { INS_GET_DATA, cmd_get_data },
-@@ -1980,6 +2025,13 @@ static const cmd_t cmds[] = {
+@@ -1980,6 +2021,13 @@ static const cmd_t cmds[] = {
      { INS_GET_NEXT_DATA, cmd_get_next_data },
      { INS_GET_BULK_DATA, cmd_get_bulk_data },
      { INS_VAULT, cmd_openpgp_vault },

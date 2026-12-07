@@ -39,6 +39,17 @@ source "$idf/export.sh"
 
 cd "$root/pico-openpgp"
 extra_cmake_args=()
+lockdown="${PQCARD_LOCKDOWN:-0}"
+hmac_key_id="${OPENPGP_HMAC_KEY_ID:-}"
+if [[ "$lockdown" == "1" ]]; then
+    if [[ -z "$hmac_key_id" ]]; then
+        hmac_key_id=3
+    fi
+    extra_cmake_args+=(-DPQCARD_LOCKDOWN=1)
+elif [[ "$lockdown" != "0" ]]; then
+    echo "ERROR: PQCARD_LOCKDOWN must be 0 or 1 (got '$lockdown')" >&2
+    exit 1
+fi
 if [[ -n "${PQCARD_TEST_CRASH_ON_BOOT:-}" ]]; then
     extra_cmake_args+=(-DPQCARD_TEST_CRASH_ON_BOOT="${PQCARD_TEST_CRASH_ON_BOOT}")
 fi
@@ -46,7 +57,7 @@ if [[ -n "${PQCARD_APP_VERSION:-}" ]]; then
     extra_cmake_args+=(-DPROJECT_VER="${PQCARD_APP_VERSION}")
 fi
 idf.py -B "$build_dir" -DSDKCONFIG="$build_dir/sdkconfig" -DIDF_TARGET=esp32s2 \
-    -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" "${extra_cmake_args[@]}" build
+    -DOPENPGP_HMAC_KEY_ID="$hmac_key_id" "${extra_cmake_args[@]}" build
 
 # Build-time size checks (ADR-001): reserve 4096 bytes for the RSA-3072
 # Secure Boot v2 signature block on both bootloader and app images.

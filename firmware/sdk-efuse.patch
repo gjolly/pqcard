@@ -12,7 +12,7 @@ index eb4cb57..dfd3995 100755
      efuse
 @@ -56,3 +57,10 @@ idf_component_register(
  )
-
+ 
  idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
 +
 +if(ENABLE_PQCARD AND NOT "${OPENPGP_HMAC_KEY_ID}" STREQUAL "")
@@ -22,10 +22,10 @@ index eb4cb57..dfd3995 100755
 +    target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_HMAC_KEY_ID=${OPENPGP_HMAC_KEY_ID})
 +endif()
 diff --git a/src/otp/otp_esp32.c b/src/otp/otp_esp32.c
-index e75ade7..2d52a80 100644
+index e75ade7..3000a1d 100644
 --- a/src/otp/otp_esp32.c
 +++ b/src/otp/otp_esp32.c
-@@ -27,12 +27,24 @@
+@@ -27,12 +27,52 @@
  #include "esp_efuse_table.h"
  #include "byte_array.h"
  
@@ -34,9 +34,37 @@ index e75ade7..2d52a80 100644
 +#ifdef OPENPGP_HMAC_KEY_ID
 +#include "esp_hmac.h"
 +#endif
-+#if defined(CONFIG_SECURE_BOOT) || defined(CONFIG_SECURE_FLASH_ENC_ENABLED) || \
++#if defined(CONFIG_SECURE_FLASH_ENC_ENABLED) || \
 +    defined(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK) || defined(CONFIG_NVS_ENCRYPTION)
-+#error "This PQCARD profile requires an ESP-IDF boot configuration without automatic eFuse provisioning"
++#error "This PQCARD profile forbids flash encryption, anti-rollback, and NVS encryption"
++#endif
++#if !defined(PQCARD_LOCKDOWN) && defined(CONFIG_SECURE_BOOT)
++#error "Normal PQCARD builds forbid CONFIG_SECURE_BOOT; use PQCARD_LOCKDOWN=1"
++#endif
++#if !defined(PQCARD_EFUSE_SB_BLOCK) || !defined(PQCARD_EFUSE_FE_BLOCK_1) || \
++    !defined(PQCARD_EFUSE_FE_BLOCK_2) || !defined(PQCARD_EFUSE_HMAC_BLOCK)
++#error "PQCARD eFuse block map macros must be defined by CMake"
++#endif
++#if (PQCARD_EFUSE_SB_BLOCK < 0) || (PQCARD_EFUSE_SB_BLOCK > 5) || \
++    (PQCARD_EFUSE_FE_BLOCK_1 < 0) || (PQCARD_EFUSE_FE_BLOCK_1 > 5) || \
++    (PQCARD_EFUSE_FE_BLOCK_2 < 0) || (PQCARD_EFUSE_FE_BLOCK_2 > 5) || \
++    (PQCARD_EFUSE_HMAC_BLOCK < 0) || (PQCARD_EFUSE_HMAC_BLOCK > 5)
++#error "PQCARD eFuse block indices must be in range 0..5"
++#endif
++#if (PQCARD_EFUSE_SB_BLOCK == PQCARD_EFUSE_FE_BLOCK_1) || \
++    (PQCARD_EFUSE_SB_BLOCK == PQCARD_EFUSE_FE_BLOCK_2) || \
++    (PQCARD_EFUSE_SB_BLOCK == PQCARD_EFUSE_HMAC_BLOCK) || \
++    (PQCARD_EFUSE_FE_BLOCK_1 == PQCARD_EFUSE_FE_BLOCK_2) || \
++    (PQCARD_EFUSE_FE_BLOCK_1 == PQCARD_EFUSE_HMAC_BLOCK) || \
++    (PQCARD_EFUSE_FE_BLOCK_2 == PQCARD_EFUSE_HMAC_BLOCK)
++#error "PQCARD eFuse block-map collision detected"
++#endif
++#ifdef PQCARD_LOCKDOWN
++#ifndef OPENPGP_HMAC_KEY_ID
++#error "PQCARD_LOCKDOWN requires OPENPGP_HMAC_KEY_ID"
++#elif (OPENPGP_HMAC_KEY_ID != PQCARD_EFUSE_HMAC_BLOCK)
++#error "PQCARD_LOCKDOWN requires OPENPGP_HMAC_KEY_ID to match PQCARD_EFUSE_HMAC_BLOCK"
++#endif
 +#endif
 +#endif
 +
@@ -50,7 +78,7 @@ index e75ade7..2d52a80 100644
  static const uint8_t esp_secure_boot_digest[32] = {
      0x0c, 0x1e, 0xce, 0xf3, 0xb4, 0x8f, 0x4a, 0x81,
      0x45, 0x6c, 0x85, 0x39, 0x15, 0xcc, 0x05, 0x36,
-@@ -167,6 +179,8 @@ static esp_err_t esp_disable_debug_interfaces(void) {
+@@ -167,6 +207,8 @@ static esp_err_t esp_disable_debug_interfaces(void) {
      return err;
  }
  
@@ -59,7 +87,7 @@ index e75ade7..2d52a80 100644
  static esp_err_t read_key_from_efuse(esp_efuse_block_t block, byte_array_t key) {
      const esp_efuse_desc_t **key_desc = esp_efuse_get_key(block);
      if (!key_desc) {
-@@ -180,6 +194,24 @@ bool otp_platform_is_secure_boot_enabled(uint8_t *bootkey) {
+@@ -180,6 +222,24 @@ bool otp_platform_is_secure_boot_enabled(uint8_t *bootkey) {
          return false;
      }
  
@@ -84,7 +112,7 @@ index e75ade7..2d52a80 100644
      uint8_t preferred = SECURE_BOOT_BOOTKEY_INDEX;
      if (preferred <= 2 && esp_find_secure_boot_block(preferred, NULL)
          && !esp_efuse_get_digest_revoke(preferred)) {
-@@ -198,11 +230,12 @@ bool otp_platform_is_secure_boot_enabled(uint8_t *bootkey) {
+@@ -198,11 +258,12 @@ bool otp_platform_is_secure_boot_enabled(uint8_t *bootkey) {
          }
      }
      return false;
@@ -98,7 +126,7 @@ index e75ade7..2d52a80 100644
          return false;
      }
  
-@@ -218,6 +251,11 @@ bool otp_platform_is_secure_boot_locked(void) {
+@@ -218,6 +279,11 @@ bool otp_platform_is_secure_boot_locked(void) {
  }
  
  int otp_platform_enable_secure_boot(uint8_t bootkey, bool secure_lock) {
@@ -110,13 +138,13 @@ index e75ade7..2d52a80 100644
      if (bootkey > 2) {
          return ESP_ERR_INVALID_ARG;
      }
-@@ -281,9 +319,40 @@ int otp_platform_enable_secure_boot(uint8_t bootkey, bool secure_lock) {
+@@ -281,9 +347,40 @@ int otp_platform_enable_secure_boot(uint8_t bootkey, bool secure_lock) {
      }
  
      return PICOKEYS_OK;
 +#endif
-+}
-+
+ }
+ 
 +#ifdef ENABLE_PQCARD
 +static const uint8_t *read_existing_user_key(esp_efuse_block_t block, uint8_t key[32]) {
 +    if (esp_efuse_get_key_purpose(block) != ESP_EFUSE_KEY_PURPOSE_USER ||
@@ -126,9 +154,9 @@ index e75ade7..2d52a80 100644
 +    ESP_ERROR_CHECK(read_key_from_efuse(block, BYTE_ARRAY(key, 32)));
 +    static const uint8_t zero[32] = {0};
 +    return memcmp(key, zero, sizeof(zero)) == 0 ? NULL : key;
- }
++}
 +#endif
- 
++
  void otp_platform_init(const uint8_t **otp_key_1_out, const uint8_t **otp_key_2_out) {
 +#ifdef ENABLE_PQCARD
 +#ifdef OPENPGP_HMAC_KEY_ID
@@ -151,7 +179,7 @@ index e75ade7..2d52a80 100644
      esp_err_t ret = 0;
      uint16_t write_otp[2] = {0xFFFF, 0xFFFF};
  
-@@ -339,4 +408,5 @@ void otp_platform_init(const uint8_t **otp_key_1_out, const uint8_t **otp_key_2_
+@@ -339,4 +436,5 @@ void otp_platform_init(const uint8_t **otp_key_1_out, const uint8_t **otp_key_2_
              }
          }
      }

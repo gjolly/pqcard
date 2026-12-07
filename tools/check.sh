@@ -23,9 +23,9 @@ Targets:
   python    Ruff check/format, mypy, type-ignore policy, pytest
   lint      Ruff check/format and mypy only
   test      pytest only
-  firmware  clean software/eFuse builds + GCC strict, -fanalyzer, clang-tidy
+  firmware  clean software/eFuse/lockdown builds + GCC strict, -fanalyzer, clang-tidy
   firmware-build
-            clean software/eFuse builds only (used by CodeQL)
+            clean software/eFuse/lockdown builds only (used by CodeQL)
   cbmc      CBMC APDU arithmetic proof
   format    clang-format check for checked-in C and headers
   update-baseline
@@ -81,6 +81,7 @@ run_lint() {
 build_config() {
     local label=$1
     local key_id=$2
+    local lockdown=${3:-0}
     local build_dir="$root/pico-openpgp/build-check-$label"
     use_host_glibc_for_espidf
     if [[ "${PQCARD_KEEP_BUILD:-0}" == "1" && -f "$build_dir/compile_commands.json" ]]; then
@@ -92,6 +93,7 @@ build_config() {
     PQCARD_FORCE_STAGE=1 \
     BUILD_DIR="$build_dir" \
     OPENPGP_HMAC_KEY_ID="$key_id" \
+    PQCARD_LOCKDOWN="$lockdown" \
         bash firmware/build.sh
 }
 
@@ -131,8 +133,9 @@ run_firmware_build() {
     if [[ ! -d "$root/esp-idf/.git" ]]; then
         echo "ESP-IDF is not installed; firmware/build.sh will clone it (network required)."
     fi
-    build_config soft ""
-    build_config efuse "0"
+    build_config soft "" 0
+    build_config efuse "0" 0
+    build_config lockdown "3" 1
 }
 
 run_firmware() {
@@ -144,17 +147,20 @@ run_firmware() {
     python3 tools/static_analysis.py \
         --build "software=$root/pico-openpgp/build-check-soft" \
         --build "efuse=$root/pico-openpgp/build-check-efuse" \
+        --build "lockdown=$root/pico-openpgp/build-check-lockdown" \
         --clang-tidy "$clang_tidy"
 }
 
 run_update_baseline() {
-    build_config soft ""
-    build_config efuse "0"
+    build_config soft "" 0
+    build_config efuse "0" 0
+    build_config lockdown "3" 1
     local clang_tidy
     clang_tidy=$(find_clang_tidy)
     python3 tools/static_analysis.py \
         --build "software=$root/pico-openpgp/build-check-soft" \
         --build "efuse=$root/pico-openpgp/build-check-efuse" \
+        --build "lockdown=$root/pico-openpgp/build-check-lockdown" \
         --clang-tidy "$clang_tidy" \
         --update-baseline
 }

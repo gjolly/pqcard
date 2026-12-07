@@ -20,6 +20,7 @@ Usage:
     python3 tools/static_analysis.py \
         --build software=pico-openpgp/build-check-soft \
         --build efuse=pico-openpgp/build-check-efuse \
+        --build lockdown=pico-openpgp/build-check-lockdown \
         --clang-tidy /path/to/clang-tidy
 
     # Deliberately separate from ordinary checks:

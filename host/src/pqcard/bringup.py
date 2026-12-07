@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TextIO, cast
 
-from . import __version__, keyfile, keys, update
+from . import __version__, export, keyfile, keys, update
 from . import encoding as pqc
 from .transport import (
     CardConnection,
@@ -151,6 +151,18 @@ class UpdateKeyRotateArgs(Protocol):
     old_identity: Path | None
     new_keys: Path
     new_identity: Path | None
+
+
+class ExportArgs(Protocol):
+    keys_path: Path
+    identity: Path | None
+    build_dir: Path | None
+    bootloader: Path | None
+    partition_table: Path | None
+    app: Path | None
+    out: Path
+    encrypt: bool
+    force: bool
 
 
 class MainArgs(Protocol):
@@ -705,6 +717,34 @@ def build_parser() -> argparse.ArgumentParser:
     ukey_rot.add_argument("--new-identity", type=Path)
     ukey_rot.set_defaults(func=command_update_key)
 
+    exp = commands.add_parser(
+        "export",
+        help="export signed bootloader, partition table, app, and flash_args for esptool",
+    )
+    exp.add_argument(
+        "--keys",
+        dest="keys_path",
+        type=Path,
+        required=True,
+        help="key bundle directory or .tar.age archive",
+    )
+    exp.add_argument("--identity", type=Path, help="age identity file for .tar.age")
+    exp.add_argument(
+        "--build-dir",
+        type=Path,
+        help="ESP-IDF build directory containing bootloader/partition-table/app",
+    )
+    exp.add_argument("--bootloader", type=Path, help="bootloader.bin path")
+    exp.add_argument("--partition-table", type=Path, help="partition-table.bin path")
+    exp.add_argument("--app", type=Path, help="pico_openpgp.bin path")
+    exp.add_argument("--out", type=Path, required=True, help="output directory")
+    exp.add_argument(
+        "--encrypt",
+        action="store_true",
+        help="reserved for Phase 3 flash-encrypted export (currently unsupported)",
+    )
+    exp.add_argument("--force", action="store_true")
+
     return parser
 
 
@@ -783,6 +823,28 @@ def command_update_key(connection: CardConnection, raw_args: object) -> None:
     raise ValueError(f"unknown update-key subcommand: {sub!r}")
 
 
+def command_export(raw_args: object) -> int:
+    args = cast("ExportArgs", raw_args)
+    artifacts = export.export_signed_artifacts(
+        keys_path=args.keys_path,
+        out_dir=args.out,
+        build_dir=args.build_dir,
+        bootloader_bin=args.bootloader,
+        partition_table_bin=args.partition_table,
+        app_bin=args.app,
+        identity=args.identity,
+        encrypt=args.encrypt,
+        force=args.force,
+    )
+    print(f"Exported signed esptool artifacts to {artifacts.out_dir}")
+    print(f"  bootloader : {artifacts.bootloader_signed.name}")
+    print(f"  part table : {artifacts.partition_table.name}")
+    print(f"  otadata    : {artifacts.ota_data_initial.name}")
+    print(f"  app        : {artifacts.app_signed.name}")
+    print(f"  flash_args : {artifacts.flash_args.name}")
+    return 0
+
+
 def command_keys(raw_args: object) -> int:
     sub = cast("KeysBaseArgs", raw_args).keys_command
     if sub == "init":
@@ -832,13 +894,15 @@ def command_keys(raw_args: object) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = cast("MainArgs", build_parser().parse_args(argv))
-    if args.command in {"agent", "env", "keys"}:
+    if args.command in {"agent", "env", "keys", "export"}:
         try:
             if args.command == "env":
                 command_env(args)
                 return 0
             if args.command == "keys":
                 return command_keys(args)
+            if args.command == "export":
+                return command_export(args)
             return command_agent(args)
         except (CardStatus, OSError, ValueError) as error:
             print(error, file=sys.stderr)

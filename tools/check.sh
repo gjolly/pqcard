@@ -113,9 +113,9 @@ find_clang_tidy() {
         matches+=("$path")
     done < <(find "$root/.idf-tools/tools/esp-clang" -path '*/bin/clang-tidy' -print0 2>/dev/null | sort -z)
     if [[ ${#matches[@]} -eq 0 ]]; then
-        echo "==> Installing Espressif clang-tidy (pinned by ESP-IDF tools.json)"
+        echo "==> Installing Espressif clang-tidy (pinned by ESP-IDF tools.json)" >&2
         IDF_TOOLS_PATH="$root/.idf-tools" \
-            python3 "$root/esp-idf/tools/idf_tools.py" install esp-clang
+            python3 "$root/esp-idf/tools/idf_tools.py" install esp-clang >&2
         while IFS= read -r -d '' path; do
             matches+=("$path")
         done < <(find "$root/.idf-tools/tools/esp-clang" -path '*/bin/clang-tidy' -print0 2>/dev/null | sort -z)

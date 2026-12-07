@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -19,8 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIRS = [
-    ROOT / "pico-openpgp" / "build-check-soft",
-    ROOT / "pico-openpgp" / "build-check-efuse",
+    ROOT / "pico-openpgp" / "build-codeql-soft",
+    ROOT / "pico-openpgp" / "build-codeql-efuse",
 ]
 SOURCES = (
     "/src/openpgp/pqc_sign.c",
@@ -53,6 +54,11 @@ def rewrite(command: str, output: Path) -> list[str]:
 
 def main() -> int:
     seen: set[str] = set()
+    # Keep prebuilt ESP-IDF compiler binaries on the host glibc on non-NixOS
+    # hosts (matches firmware/build.sh and tools/check.sh).
+    env = os.environ.copy()
+    if not Path("/etc/NIXOS").exists():
+        env.pop("LD_LIBRARY_PATH", None)
     with tempfile.TemporaryDirectory(prefix="pqcard-codeql-") as directory:
         temp = Path(directory)
         for build in BUILD_DIRS:
@@ -72,6 +78,7 @@ def main() -> int:
                 completed = subprocess.run(
                     command,
                     cwd=entry["directory"],
+                    env=env,
                     check=False,
                     capture_output=True,
                     text=True,

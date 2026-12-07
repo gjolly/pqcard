@@ -128,6 +128,16 @@ Unzip the release into a working directory:
 unzip -d pqcard-fw "pqcard-firmware-${VERSION}.zip"
 ```
 
+Each GitHub Release publishes two top-level assets built from the pinned ESP-IDF 5.5 toolchain with the default software-fallback storage mode (`OPENPGP_HMAC_KEY_ID` unset) and `esp_app_desc_t.version` set to the tag without the leading `v` (for example `v0.4.0` → `0.4.0`):
+
+- `SHA256SUMS` — SHA-256 checksum covering `pqcard-firmware-<VERSION>.zip`.
+- `pqcard-firmware-<VERSION>.zip` — unsigned ESP32-S2 A/B OTA build outputs at the archive root:
+  - `bootloader/bootloader.bin` (flash offset `0x1000`)
+  - `partition_table/partition-table.bin` (flash offset `0x10000`)
+  - `ota_data_initial.bin` (flash offset `0x18000`)
+  - `pico_openpgp.bin` (flash offset `0x20000` for initial flash, or streamed into the inactive A/B slot via `pqcard update`)
+  - `flash_args` (ESP-IDF `esptool` options and offsets; leaves `part0` at `0x200000` untouched)
+
 ### 2.2 Sign and export `esptool` artifacts
 
 Use `pqcard export` to sign the bootloader and application image with your device's RSA-3072 key, verify both signatures host-side via `espsecure`, and generate a self-contained `flash_args` directory:

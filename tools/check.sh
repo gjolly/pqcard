@@ -52,7 +52,7 @@ run_python() {
     python3 tools/check_type_ignores.py host/src host/tests host/typings
 
     echo "==> Python: unit and integration tests"
-    PYTHONPATH=host/src python3 -m pytest -q host/tests
+    PYTHONPATH=host/src python3 -m pytest -q host/tests tools/test_package_firmware.py
 }
 
 run_format() {
@@ -174,7 +174,7 @@ for target in "$@"; do
         host) run_host ;;
         python) run_python ;;
         lint) run_lint ;;
-        test) PYTHONPATH=host/src python3 -m pytest -q host/tests ;;
+        test) PYTHONPATH=host/src python3 -m pytest -q host/tests tools/test_package_firmware.py ;;
         firmware) run_firmware ;;
         firmware-build) run_firmware_build ;;
         cbmc) run_cbmc ;;

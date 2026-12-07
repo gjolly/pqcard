@@ -128,3 +128,14 @@ nix develop .#codeql --command python3 tools/codeql_check.py
 ```
 
 `.github/workflows/checks.yml` and `.github/workflows/codeql.yml` run the `host`, `firmware`, `qemu-esp32s2`, and CodeQL suites on pull requests and pushes to `main`.
+
+### Automated firmware releases
+
+Pushing a `v*` tag (for example `v0.4.0`) triggers `.github/workflows/release.yml`, which builds the ESP32-S2 A/B OTA image with `OPENPGP_HMAC_KEY_ID` unset and `PQCARD_APP_VERSION=${tag#v}`, packages `pqcard-firmware-<tag>.zip` and `SHA256SUMS` via `tools/package_firmware.py`, smoke-tests the onboarding flow (`sha256sum`, `unzip`, `pqcard export`, and `esptool merge-bin @flash_args`), and creates or updates the GitHub Release. You can also trigger `.github/workflows/release.yml` manually via `workflow_dispatch` for a build-and-smoke-test dry run without publishing a release, or package a local build directly:
+
+```sh
+nix develop --command python3 tools/package_firmware.py \
+  --tag v0.4.0 \
+  --build-dir pico-openpgp/build \
+  --out-dir dist
+```

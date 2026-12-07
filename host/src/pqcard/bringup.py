@@ -171,6 +171,22 @@ class ExportArgs(Protocol):
     force: bool
 
 
+class LockdownArgs(Protocol):
+    keys_path: Path
+    identity: Path | None
+    port: str
+    plan: bool
+    confirm: bool
+    serial: str | None
+    confirm_phrase: str | None
+    build_dir: Path | None
+    flash_image: Path | None
+    no_ccid_verify: bool
+    port_timeout: float
+    reconnect_timeout: float
+    reader: str | None
+
+
 class MainArgs(Protocol):
     command: str
     func: Callable[[CardConnection, object], None]
@@ -1025,6 +1041,70 @@ def build_parser() -> argparse.ArgumentParser:
     )
     exp.add_argument("--force", action="store_true")
 
+    lock = commands.add_parser(
+        "lockdown",
+        help="plan or execute Phase 1 eFuse provisioning (HMAC_UP + reserved FE key)",
+    )
+    lock.add_argument(
+        "--keys",
+        dest="keys_path",
+        type=Path,
+        required=True,
+        help="key bundle directory or .tar.age archive",
+    )
+    lock.add_argument("--identity", type=Path, help="age identity file for .tar.age")
+    lock.add_argument(
+        "--port",
+        required=True,
+        help="ESP32-S2 ROM download serial port (e.g. /dev/ttyACM0)",
+    )
+    lock_mode = lock.add_mutually_exclusive_group(required=True)
+    lock_mode.add_argument(
+        "--plan",
+        action="store_true",
+        help="inspect device and print the lockdown plan without burning anything",
+    )
+    lock_mode.add_argument(
+        "--confirm",
+        action="store_true",
+        help="irreversibly burn HMAC + FE eFuses, wipe part0, and flash firmware",
+    )
+    lock.add_argument(
+        "--serial",
+        help="expected device MAC/serial (required with --confirm)",
+    )
+    lock.add_argument(
+        "--confirm-phrase",
+        help="typed confirmation phrase ('LOCKDOWN <mac>') for non-interactive runs",
+    )
+    lock.add_argument(
+        "--build-dir",
+        type=Path,
+        help="ESP-IDF PQCARD_LOCKDOWN=1 build directory containing flash_args",
+    )
+    lock.add_argument(
+        "--flash-image",
+        type=Path,
+        help="merged 4MB PQCARD_LOCKDOWN=1 flash image to write at 0x0",
+    )
+    lock.add_argument(
+        "--no-ccid-verify",
+        action="store_true",
+        help="skip waiting for post-flash CCID status verification",
+    )
+    lock.add_argument(
+        "--port-timeout",
+        type=float,
+        default=15.0,
+        help="timeout waiting for ROM USB port re-enumeration (default: 15s)",
+    )
+    lock.add_argument(
+        "--reconnect-timeout",
+        type=float,
+        default=30.0,
+        help="timeout waiting for post-flash CCID enumeration (default: 30s)",
+    )
+
     return parser
 
 
@@ -1172,9 +1252,55 @@ def command_keys(raw_args: object) -> int:
     raise ValueError(f"unknown keys subcommand: {sub!r}")
 
 
+def command_lockdown(raw_args: object) -> int:
+    from . import lockdown
+
+    args = cast("LockdownArgs", raw_args)
+    result = lockdown.execute_lockdown(
+        keys_path=args.keys_path,
+        port=args.port,
+        confirm=args.confirm,
+        serial=args.serial,
+        confirm_phrase=args.confirm_phrase,
+        identity=args.identity,
+        build_dir=args.build_dir,
+        flash_image=args.flash_image,
+        verify_ccid=not args.no_ccid_verify,
+        reader_name=args.reader,
+        port_timeout=args.port_timeout,
+        reconnect_timeout=args.reconnect_timeout,
+    )
+    print(lockdown.format_lockdown_plan(result.plan))
+    if not args.confirm:
+        print(
+            "\nDry-run only (--plan): no eFuses were burned and flash was not modified."
+        )
+        return 0
+    if result.post_summary is not None:
+        ps = result.post_summary
+        bm = result.plan.block_map
+        print("\nPost-burn espefuse summary:")
+        for label, idx in (
+            ("HMAC", bm["hmac_up"]),
+            ("FE1", bm["flash_encryption_key_1"]),
+            ("FE2", bm["flash_encryption_key_2"]),
+        ):
+            blk = ps.blocks[idx]
+            print(
+                f"  {label} ({blk.name}): purpose={blk.purpose} "
+                f"rd_dis={not blk.readable} wr_dis={not blk.writeable} "
+                f"purpose_wr_dis={not blk.purpose_writeable}"
+            )
+        print(f"  SPI_BOOT_CRYPT_CNT={ps.crypt_cnt} (FE disabled)")
+    if result.ccid_status is not None:
+        print("\nPost-reboot CCID status:")
+        print(format_status(result.ccid_status))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = cast("MainArgs", build_parser().parse_args(argv))
-    if args.command in {"agent", "env", "keys", "export"}:
+    if args.command in {"agent", "env", "keys", "export", "lockdown"}:
         try:
             if args.command == "env":
                 command_env(args)
@@ -1183,6 +1309,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return command_keys(args)
             if args.command == "export":
                 return command_export(args)
+            if args.command == "lockdown":
+                return command_lockdown(args)
             return command_agent(args)
         except (CardStatus, OSError, ValueError) as error:
             print(error, file=sys.stderr)

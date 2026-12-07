@@ -290,7 +290,10 @@ before secure boot.
 
 ### CCID firmware update design
 
-See [ADR-001: CCID A/B Firmware Update Protocol, Partition Layout, Rollback, and Dual-Signature Authorization](ADR-001-CCID-OTA.md) for the authoritative design (4 MB A/B layout with `part0` unmoved at `0x200000`, extended-APDU 4 KB chunks, dual-signature ML-DSA-87 manifest + RSA-3072 Secure Boot v2, `INS_PQC_UPDATE` `0x74`, PW3 gating, and rollback self-test).
+See:
+- [ADR-001: CCID A/B Firmware Update Protocol, Partition Layout, Rollback, and Dual-Signature Authorization](ADR-001-CCID-OTA.md)
+- [CCID A/B Firmware Update Protocol, Partition Layout, Recovery, and Residual Risks](CCID-OTA-PROTOCOL.md)
+- [CCID A/B OTA Validation Matrix](OTA-VALIDATION.md)
 
 The update is an A/B OTA update over the existing CCID transport:
 

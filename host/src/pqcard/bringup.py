@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TextIO, cast
 
-from . import __version__, keyfile
+from . import __version__, keyfile, keys
 from . import encoding as pqc
 from .transport import (
     CardConnection,
@@ -93,6 +93,34 @@ class AgentArgs(Protocol):
     foreground: bool
     list_readers: bool
     verbose: int
+
+
+class KeysBaseArgs(Protocol):
+    keys_command: str
+
+
+class KeysInitArgs(Protocol):
+    keys_command: str
+    out: Path
+    serial: str
+    chip: str
+    force: bool
+
+
+class KeysPackArgs(Protocol):
+    keys_command: str
+    bundle: Path
+    out: Path
+    recipient: str | None
+    force: bool
+
+
+class KeysUnpackArgs(Protocol):
+    keys_command: str
+    archive: Path
+    out: Path
+    identity: Path | None
+    force: bool
 
 
 class MainArgs(Protocol):
@@ -548,16 +576,102 @@ def build_parser() -> argparse.ArgumentParser:
     sign.add_argument("--output", type=Path, required=True)
     sign.set_defaults(func=command_sign)
 
+    keys_cmd = commands.add_parser(
+        "keys", help="manage per-device Secure Boot, ML-DSA update, and FE key bundles"
+    )
+    keys_sub = keys_cmd.add_subparsers(dest="keys_command", required=True)
+
+    keys_init = keys_sub.add_parser("init", help="generate a per-device key bundle")
+    keys_init.add_argument(
+        "--serial", required=True, help="device serial or MAC address"
+    )
+    keys_init.add_argument("--chip", default="esp32s2", help="target chip (esp32s2)")
+    keys_init.add_argument(
+        "--out", type=Path, default=Path("keys"), help="output directory"
+    )
+    keys_init.add_argument(
+        "--force", action="store_true", help="overwrite an existing non-empty directory"
+    )
+
+    keys_pack = keys_sub.add_parser(
+        "pack", help="encrypt a key bundle directory into an age-encrypted tarball"
+    )
+    keys_pack.add_argument("--out", type=Path, required=True, help="output .tar.age")
+    keys_pack.add_argument(
+        "--recipient", help="age recipient public key (default: interactive passphrase)"
+    )
+    keys_pack.add_argument("--force", action="store_true")
+    keys_pack.add_argument("bundle", type=Path, help="key bundle directory")
+
+    keys_unpack = keys_sub.add_parser(
+        "unpack", help="decrypt an age-encrypted key bundle into a 0700 directory"
+    )
+    keys_unpack.add_argument("--out", type=Path, required=True, help="output directory")
+    keys_unpack.add_argument(
+        "--identity", type=Path, help="age identity file (default: prompt passphrase)"
+    )
+    keys_unpack.add_argument("--force", action="store_true")
+    keys_unpack.add_argument("archive", type=Path, help="encrypted .tar.age archive")
+
     return parser
+
+
+def command_keys(raw_args: object) -> int:
+    sub = cast("KeysBaseArgs", raw_args).keys_command
+    if sub == "init":
+        args = cast("KeysInitArgs", raw_args)
+        bundle = keys.init_key_bundle(
+            args.out,
+            serial=args.serial,
+            chip=args.chip,
+            force=args.force,
+        )
+        print(f"Created key bundle in {bundle.directory}")
+        print(f"  chip={bundle.chip} serial={bundle.serial}")
+        print(
+            f"  secure_boot_sha256={bundle.metadata['secure_boot']['public_key_sha256']}"
+        )
+        print(
+            f"  update_signing_sha256="
+            f"{bundle.metadata['update_signing']['public_key_sha256']}"
+        )
+        print(
+            f"  flash_encryption_sha256="
+            f"{bundle.metadata['flash_encryption']['key_sha256']}"
+        )
+        return 0
+    if sub == "pack":
+        pack_args = cast("KeysPackArgs", raw_args)
+        out = keys.pack_key_bundle(
+            pack_args.bundle,
+            pack_args.out,
+            recipient=pack_args.recipient,
+            force=pack_args.force,
+        )
+        print(f"Packed encrypted key bundle to {out}")
+        return 0
+    if sub == "unpack":
+        unpack_args = cast("KeysUnpackArgs", raw_args)
+        bundle = keys.unpack_key_bundle(
+            unpack_args.archive,
+            unpack_args.out,
+            identity=unpack_args.identity,
+            force=unpack_args.force,
+        )
+        print(f"Unpacked key bundle for serial={bundle.serial} to {bundle.directory}")
+        return 0
+    raise ValueError(f"unknown keys subcommand: {sub!r}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = cast("MainArgs", build_parser().parse_args(argv))
-    if args.command in {"agent", "env"}:
+    if args.command in {"agent", "env", "keys"}:
         try:
             if args.command == "env":
                 command_env(args)
                 return 0
+            if args.command == "keys":
+                return command_keys(args)
             return command_agent(args)
         except (CardStatus, OSError, ValueError) as error:
             print(error, file=sys.stderr)

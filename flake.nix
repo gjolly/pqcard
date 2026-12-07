@@ -23,6 +23,7 @@
           inherit pythonEnv;
           libraryPath = pkgs.lib.makeLibraryPath dynamicLibraries;
           packages = with pkgs; [
+            age
             bash
             cacert
             ccid

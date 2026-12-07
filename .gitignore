@@ -9,3 +9,8 @@ __pycache__/
 .venv/
 dist/
 *.egg-info/
+*.pem
+*.age
+flash_encryption_key.bin
+*-flash-backup*.bin
+/keys/

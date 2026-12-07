@@ -147,6 +147,8 @@ ignore = [
 # launched with argument lists; no shell is involved. Path lookup is
 # intentional so the user's OpenSSH/pinentry installation is used.
 "src/pqcard/agent.py" = ["S603", "S607"]
+# Fixed, trusted executables (openssl, age) invoked with argument lists, no shell.
+"src/pqcard/keys.py" = ["S603", "S607"]
 # The CLI is the only module that prints to stdout.
 "src/pqcard/bringup.py" = ["T201"]
 

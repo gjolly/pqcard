@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "apdu.h"
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -13,6 +14,21 @@
 #include "freertos/task.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
+#include "openpgp.h"
+#include "usb.h"
+
+#define MLD_CONFIG_API_NO_SUPERCOP 1
+#define MLD_CONFIG_API_PARAMETER_SET 87
+#define MLD_CONFIG_API_NAMESPACE_PREFIX mldsa87
+#include "mldsa_native.h"
+#undef MLD_H
+#undef MLD_CONFIG_API_PARAMETER_SET
+#undef MLD_CONFIG_API_NAMESPACE_PREFIX
+
+_Static_assert(MLDSA_PUBLICKEYBYTES(87) == PQC_OTA_MLDSA87_PK_SIZE, "ML-DSA-87 pk size mismatch");
+_Static_assert(MLDSA_BYTES(87) == PQC_OTA_MLDSA87_SIG_SIZE, "ML-DSA-87 sig size mismatch");
+_Static_assert(USB_BUFFER_SIZE >= PQC_OTA_BEGIN_PAYLOAD_SIZE + 19u, "BEGIN APDU must fit CCID buffer");
+_Static_assert(USB_BUFFER_SIZE >= PQC_OTA_DATA_HEADER_SIZE + PQC_OTA_MAX_CHUNK + 19u, "DATA APDU must fit CCID buffer");
 
 typedef struct {
     uint8_t state;
@@ -25,9 +41,34 @@ typedef struct {
     uint8_t expected_sha256[PQC_OTA_SHA256_SIZE];
     mbedtls_sha256_context sha_ctx;
     bool sha_active;
+    bool pending_key_staged;
+    uint8_t pending_key[PQC_OTA_MLDSA87_PK_SIZE];
 } pqc_ota_session_t;
 
+typedef struct {
+    uint32_t security_version;
+    uint32_t image_size;
+    uint8_t image_sha256[PQC_OTA_SHA256_SIZE];
+    char app_version[PQC_OTA_APP_VERSION_SIZE];
+} pqc_ota_manifest_t;
+
 static pqc_ota_session_t g_ota_session = {0};
+
+static uint32_t read_u32_be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24u) | ((uint32_t)p[1] << 16u) | ((uint32_t)p[2] << 8u) | (uint32_t)p[3];
+}
+
+static void write_u16_be(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v >> 8u);
+    p[1] = (uint8_t)(v & 0xFFu);
+}
+
+static void write_u32_be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24u);
+    p[1] = (uint8_t)((v >> 16u) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8u) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
 
 static uint8_t slot_index_for_partition(const esp_partition_t *part) {
     if (!part) {
@@ -50,9 +91,98 @@ static bool ct_equal(const uint8_t *a, const uint8_t *b, size_t len) {
     return diff == 0u;
 }
 
-static bool ota_key_is_provisioned(void) {
+static bool ota_key_read(uint8_t pk_out[PQC_OTA_MLDSA87_PK_SIZE]) {
     file_t *ef = file_search_by_fid(PQC_OTA_KEY_FID, NULL, SPECIFY_EF);
-    return file_has_data(ef) && file_get_size(ef) == PQC_OTA_KEY_RECORD_SIZE;
+    if (!file_has_data(ef) || file_get_size(ef) != PQC_OTA_KEY_RECORD_SIZE) {
+        return false;
+    }
+    const uint8_t *raw = file_get_data(ef);
+    if (!raw || raw[0] != PQC_OTA_KEY_RECORD_VERSION || raw[1] != PQC_OTA_MLDSA_LEVEL) {
+        return false;
+    }
+    if (pk_out) {
+        memcpy(pk_out, raw + 2u, PQC_OTA_MLDSA87_PK_SIZE);
+    }
+    return true;
+}
+
+static bool ota_key_is_provisioned(void) {
+    return ota_key_read(NULL);
+}
+
+static bool ota_key_store(const uint8_t pk[PQC_OTA_MLDSA87_PK_SIZE]) {
+    file_t *ef = file_search_by_fid(PQC_OTA_KEY_FID, NULL, SPECIFY_EF);
+    if (!ef) {
+        return false;
+    }
+    uint8_t *record = malloc(PQC_OTA_KEY_RECORD_SIZE);
+    if (!record) {
+        return false;
+    }
+    record[0] = PQC_OTA_KEY_RECORD_VERSION;
+    record[1] = PQC_OTA_MLDSA_LEVEL;
+    memcpy(record + 2u, pk, PQC_OTA_MLDSA87_PK_SIZE);
+    int rc = file_put_data(ef, CONST_BYTE_ARRAY(record, PQC_OTA_KEY_RECORD_SIZE));
+    free(record);
+    if (rc != PICOKEYS_OK) {
+        return false;
+    }
+    flash_commit();
+    return true;
+}
+
+static bool sha256_bytes(const uint8_t *data, size_t len, uint8_t out[PQC_OTA_SHA256_SIZE]) {
+    return mbedtls_sha256(data, len, out, 0) == 0;
+}
+
+static bool parse_canonical_manifest(const uint8_t raw[PQC_OTA_MANIFEST_SIZE], pqc_ota_manifest_t *out) {
+    if (memcmp(raw, PQC_OTA_MANIFEST_MAGIC, PQC_OTA_MANIFEST_MAGIC_SIZE) != 0) {
+        return false;
+    }
+    if (raw[8] != PQC_OTA_MANIFEST_VERSION || raw[9] != PQC_OTA_MLDSA_LEVEL) {
+        return false;
+    }
+    if (raw[10] != 0u || raw[11] != 0u) {
+        return false;
+    }
+
+    uint8_t expected_target[PQC_OTA_TARGET_ID_SIZE];
+    memset(expected_target, 0, sizeof(expected_target));
+    memcpy(expected_target, PQC_OTA_TARGET_ID, sizeof(PQC_OTA_TARGET_ID) - 1u);
+    if (memcmp(raw + 12u, expected_target, PQC_OTA_TARGET_ID_SIZE) != 0) {
+        return false;
+    }
+
+    const uint8_t *ver = raw + 28u;
+    size_t ver_len = strnlen((const char *)ver, PQC_OTA_APP_VERSION_SIZE);
+    if (ver_len == 0u || ver_len >= PQC_OTA_APP_VERSION_SIZE) {
+        return false;
+    }
+    for (size_t i = 0u; i < ver_len; i++) {
+        if (ver[i] < 0x20u || ver[i] > 0x7Eu) {
+            return false;
+        }
+    }
+    for (size_t i = ver_len; i < PQC_OTA_APP_VERSION_SIZE; i++) {
+        if (ver[i] != 0u) {
+            return false;
+        }
+    }
+
+    uint32_t security_version = read_u32_be(raw + 60u);
+    uint32_t image_size = read_u32_be(raw + 64u);
+    uint32_t flags = read_u32_be(raw + 100u);
+    if (flags != 0u || image_size == 0u || security_version < PQCARD_SECURITY_VERSION) {
+        return false;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->security_version = security_version;
+    out->image_size = image_size;
+    memcpy(out->image_sha256, raw + 68u, PQC_OTA_SHA256_SIZE);
+    memcpy(out->app_version, ver, ver_len);
+    out->app_version[ver_len] = '\0';
+    return true;
 }
 
 static void delayed_restart_task(void *arg) {
@@ -77,6 +207,8 @@ void pqc_update_reset_session(void) {
         g_ota_session.sha_active = false;
     }
     mbedtls_platform_zeroize(g_ota_session.expected_sha256, sizeof(g_ota_session.expected_sha256));
+    mbedtls_platform_zeroize(g_ota_session.pending_key, sizeof(g_ota_session.pending_key));
+    g_ota_session.pending_key_staged = false;
     g_ota_session.state = PQC_OTA_STATE_IDLE;
     g_ota_session.target_part = NULL;
     g_ota_session.expected_size = 0u;
@@ -308,4 +440,317 @@ pqc_ota_rc_t pqc_update_activate_session(void) {
         esp_restart();
     }
     return PQC_OTA_OK;
+}
+
+static int map_ota_rc_to_sw(pqc_ota_rc_t rc) {
+    switch (rc) {
+    case PQC_OTA_OK:
+        return SW_OK();
+    case PQC_OTA_FAIL_STATE:
+        return SW_CONDITIONS_NOT_SATISFIED();
+    case PQC_OTA_FAIL_BOUNDS:
+    case PQC_OTA_FAIL_DIGEST:
+    case PQC_OTA_FAIL_VERIFY:
+        return SW_WRONG_DATA();
+    case PQC_OTA_FAIL_INTERNAL:
+    default:
+        return SW_EXEC_ERROR();
+    }
+}
+
+static int handle_update_begin(void) {
+    if (P2(apdu) != 0x00u) {
+        return SW_INCORRECT_P1P2();
+    }
+    if (!has_pw3) {
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+    if (apdu.nc != PQC_OTA_BEGIN_PAYLOAD_SIZE) {
+        return SW_WRONG_LENGTH();
+    }
+    if (g_ota_session.state != PQC_OTA_STATE_IDLE) {
+        return SW_CONDITIONS_NOT_SATISFIED();
+    }
+
+    uint8_t *pk = malloc(PQC_OTA_MLDSA87_PK_SIZE);
+    if (!pk) {
+        g_ota_session.last_error = PQC_OTA_ERR_INTERNAL;
+        return SW_EXEC_ERROR();
+    }
+    if (!ota_key_read(pk)) {
+        free(pk);
+        return SW_CONDITIONS_NOT_SATISFIED();
+    }
+
+    pqc_ota_manifest_t manifest;
+    if (!parse_canonical_manifest(apdu.data, &manifest)) {
+        free(pk);
+        g_ota_session.last_error = PQC_OTA_ERR_MANIFEST;
+        return SW_WRONG_DATA();
+    }
+
+    /* Verify ML-DSA-87 manifest signature BEFORE erasing the inactive slot. */
+    const uint8_t *sig = apdu.data + PQC_OTA_MANIFEST_SIZE;
+    int verify_rc = mldsa87_verify(sig, PQC_OTA_MLDSA87_SIG_SIZE, apdu.data, PQC_OTA_MANIFEST_SIZE,
+                                   (const uint8_t *)PQC_OTA_MANIFEST_CTX, PQC_OTA_MANIFEST_CTX_SIZE, pk);
+    free(pk);
+    if (verify_rc != 0) {
+        g_ota_session.last_error = PQC_OTA_ERR_SIG;
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+
+    uint8_t target_slot = 0xFFu;
+    uint32_t slot_size = 0u;
+    pqc_ota_rc_t rc = pqc_update_begin_session(manifest.image_size, manifest.image_sha256, &target_slot, &slot_size);
+    if (rc != PQC_OTA_OK) {
+        return map_ota_rc_to_sw(rc);
+    }
+
+    res_APDU[0] = target_slot;
+    write_u16_be(res_APDU + 1u, (uint16_t)PQC_OTA_MAX_CHUNK);
+    write_u32_be(res_APDU + 3u, slot_size);
+    res_APDU_size = 7u;
+    return SW_OK();
+}
+
+static int handle_update_data(void) {
+    if (P2(apdu) != 0x00u) {
+        return SW_INCORRECT_P1P2();
+    }
+    if (!has_pw3) {
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+    size_t chunk_len = 0u;
+    if (!pqc_ota_data_apdu_split(apdu.nc, &chunk_len)) {
+        g_ota_session.last_error = PQC_OTA_ERR_BOUNDS;
+        pqc_update_reset_session();
+        return SW_WRONG_LENGTH();
+    }
+
+    uint32_t offset = read_u32_be(apdu.data);
+    uint32_t next_offset = 0u;
+    pqc_ota_rc_t rc = pqc_update_write_chunk(offset, apdu.data + PQC_OTA_DATA_HEADER_SIZE, chunk_len, &next_offset);
+    if (rc != PQC_OTA_OK) {
+        return map_ota_rc_to_sw(rc);
+    }
+
+    write_u32_be(res_APDU, next_offset);
+    res_APDU_size = 4u;
+    return SW_OK();
+}
+
+static int handle_update_end(void) {
+    if (P2(apdu) != 0x00u) {
+        return SW_INCORRECT_P1P2();
+    }
+    if (!has_pw3) {
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+    if (apdu.nc != 0u) {
+        return SW_WRONG_LENGTH();
+    }
+
+    uint8_t digest[PQC_OTA_SHA256_SIZE];
+    pqc_ota_rc_t rc = pqc_update_end_session(digest);
+    if (rc != PQC_OTA_OK) {
+        return map_ota_rc_to_sw(rc);
+    }
+
+    memcpy(res_APDU, digest, PQC_OTA_SHA256_SIZE);
+    res_APDU_size = PQC_OTA_SHA256_SIZE;
+    return SW_OK();
+}
+
+static int handle_update_activate(void) {
+    if (P2(apdu) != 0x00u) {
+        return SW_INCORRECT_P1P2();
+    }
+    if (!has_pw3) {
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+    if (apdu.nc != 0u) {
+        return SW_WRONG_LENGTH();
+    }
+    return map_ota_rc_to_sw(pqc_update_activate_session());
+}
+
+static int handle_update_abort(void) {
+    if (P2(apdu) != 0x00u) {
+        return SW_INCORRECT_P1P2();
+    }
+    if (!has_pw3) {
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+    if (apdu.nc != 0u) {
+        return SW_WRONG_LENGTH();
+    }
+    pqc_update_reset_session();
+    return SW_OK();
+}
+
+static int handle_update_status(void) {
+    if (P2(apdu) != 0x00u) {
+        return SW_INCORRECT_P1P2();
+    }
+    if (apdu.nc != 0u) {
+        return SW_WRONG_LENGTH();
+    }
+
+    pqc_ota_status_t st;
+    pqc_update_get_status(&st);
+
+    res_APDU[0] = PQC_OTA_PROTOCOL_VERSION;
+    res_APDU[1] = st.running_slot;
+    res_APDU[2] = st.boot_state;
+    res_APDU[3] = st.session_state;
+    res_APDU[4] = st.key_provisioned;
+    res_APDU[5] = st.last_error;
+    write_u32_be(res_APDU + 6u, st.bytes_written);
+    write_u32_be(res_APDU + 10u, st.expected_size);
+    write_u32_be(res_APDU + 14u, st.running_security_version);
+    res_APDU[18] = st.app_version_len;
+    memcpy(res_APDU + 19u, st.app_version, PQC_OTA_APP_VERSION_SIZE);
+    res_APDU_size = PQC_OTA_STATUS_RESPONSE_SIZE;
+    return SW_OK();
+}
+
+static int handle_update_set_key(void) {
+    if (!has_pw3) {
+        return SW_SECURITY_STATUS_NOT_SATISFIED();
+    }
+    if (P2(apdu) == 0x00u) {
+        if (apdu.nc != 1u + PQC_OTA_MLDSA87_PK_SIZE) {
+            return SW_WRONG_LENGTH();
+        }
+        if (apdu.data[0] != PQC_OTA_MLDSA_LEVEL) {
+            return SW_WRONG_DATA();
+        }
+        const uint8_t *new_pk = apdu.data + 1u;
+        uint8_t digest[PQC_OTA_SHA256_SIZE];
+        if (!sha256_bytes(new_pk, PQC_OTA_MLDSA87_PK_SIZE, digest)) {
+            return SW_EXEC_ERROR();
+        }
+
+        if (!ota_key_is_provisioned()) {
+            if (!ota_key_store(new_pk)) {
+                return SW_EXEC_ERROR();
+            }
+        }
+        else {
+            memcpy(g_ota_session.pending_key, new_pk, PQC_OTA_MLDSA87_PK_SIZE);
+            g_ota_session.pending_key_staged = true;
+        }
+        memcpy(res_APDU, digest, PQC_OTA_SHA256_SIZE);
+        res_APDU_size = PQC_OTA_SHA256_SIZE;
+        return SW_OK();
+    }
+    if (P2(apdu) == 0x01u) {
+        if (apdu.nc != PQC_OTA_MLDSA87_SIG_SIZE) {
+            return SW_WRONG_LENGTH();
+        }
+        if (!g_ota_session.pending_key_staged) {
+            return SW_CONDITIONS_NOT_SATISFIED();
+        }
+        uint8_t *current_pk = malloc(PQC_OTA_MLDSA87_PK_SIZE);
+        if (!current_pk) {
+            return SW_EXEC_ERROR();
+        }
+        if (!ota_key_read(current_pk)) {
+            free(current_pk);
+            return SW_CONDITIONS_NOT_SATISFIED();
+        }
+
+        uint8_t new_digest[PQC_OTA_SHA256_SIZE];
+        if (!sha256_bytes(g_ota_session.pending_key, PQC_OTA_MLDSA87_PK_SIZE, new_digest)) {
+            free(current_pk);
+            return SW_EXEC_ERROR();
+        }
+
+        uint8_t rot_msg[PQC_OTA_ROTATE_MSG_SIZE];
+        memcpy(rot_msg, PQC_OTA_ROTATE_MAGIC, PQC_OTA_ROTATE_MAGIC_SIZE);
+        rot_msg[PQC_OTA_ROTATE_MAGIC_SIZE] = PQC_OTA_MLDSA_LEVEL;
+        memcpy(rot_msg + PQC_OTA_ROTATE_MAGIC_SIZE + 1u, new_digest, PQC_OTA_SHA256_SIZE);
+
+        int verify_rc = mldsa87_verify(apdu.data, PQC_OTA_MLDSA87_SIG_SIZE, rot_msg, sizeof(rot_msg),
+                                       (const uint8_t *)PQC_OTA_ROTATE_CTX, PQC_OTA_ROTATE_CTX_SIZE, current_pk);
+        free(current_pk);
+        if (verify_rc != 0) {
+            mbedtls_platform_zeroize(g_ota_session.pending_key, sizeof(g_ota_session.pending_key));
+            g_ota_session.pending_key_staged = false;
+            g_ota_session.last_error = PQC_OTA_ERR_SIG;
+            return SW_SECURITY_STATUS_NOT_SATISFIED();
+        }
+
+        bool stored = ota_key_store(g_ota_session.pending_key);
+        mbedtls_platform_zeroize(g_ota_session.pending_key, sizeof(g_ota_session.pending_key));
+        g_ota_session.pending_key_staged = false;
+        if (!stored) {
+            return SW_EXEC_ERROR();
+        }
+        memcpy(res_APDU, new_digest, PQC_OTA_SHA256_SIZE);
+        res_APDU_size = PQC_OTA_SHA256_SIZE;
+        return SW_OK();
+    }
+    return SW_INCORRECT_P1P2();
+}
+
+static int handle_update_get_key(void) {
+    if (apdu.nc != 0u) {
+        return SW_WRONG_LENGTH();
+    }
+    uint8_t *pk = malloc(PQC_OTA_MLDSA87_PK_SIZE);
+    if (!pk) {
+        return SW_EXEC_ERROR();
+    }
+    bool provisioned = ota_key_read(pk);
+    if (P2(apdu) == 0x00u) {
+        memset(res_APDU, 0, 2u + PQC_OTA_SHA256_SIZE);
+        if (provisioned) {
+            res_APDU[0] = 1u;
+            res_APDU[1] = PQC_OTA_MLDSA_LEVEL;
+            if (!sha256_bytes(pk, PQC_OTA_MLDSA87_PK_SIZE, res_APDU + 2u)) {
+                free(pk);
+                return SW_EXEC_ERROR();
+            }
+        }
+        free(pk);
+        res_APDU_size = 2u + PQC_OTA_SHA256_SIZE;
+        return SW_OK();
+    }
+    if (P2(apdu) == 0x01u) {
+        if (!provisioned) {
+            free(pk);
+            return SW_REFERENCE_NOT_FOUND();
+        }
+        res_APDU[0] = PQC_OTA_MLDSA_LEVEL;
+        memcpy(res_APDU + 1u, pk, PQC_OTA_MLDSA87_PK_SIZE);
+        free(pk);
+        res_APDU_size = 1u + PQC_OTA_MLDSA87_PK_SIZE;
+        return SW_OK();
+    }
+    free(pk);
+    return SW_INCORRECT_P1P2();
+}
+
+int cmd_pqc_update(void) {
+    switch (P1(apdu)) {
+    case PQC_UPDATE_P1_BEGIN:
+        return handle_update_begin();
+    case PQC_UPDATE_P1_DATA:
+        return handle_update_data();
+    case PQC_UPDATE_P1_END:
+        return handle_update_end();
+    case PQC_UPDATE_P1_ACTIVATE:
+        return handle_update_activate();
+    case PQC_UPDATE_P1_ABORT:
+        return handle_update_abort();
+    case PQC_UPDATE_P1_STATUS:
+        return handle_update_status();
+    case PQC_UPDATE_P1_SET_KEY:
+        return handle_update_set_key();
+    case PQC_UPDATE_P1_GET_KEY:
+        return handle_update_get_key();
+    default:
+        return SW_INCORRECT_P1P2();
+    }
 }

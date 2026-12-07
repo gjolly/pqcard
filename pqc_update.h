@@ -146,4 +146,7 @@ pqc_ota_rc_t pqc_update_write_chunk(uint32_t offset, const uint8_t *data, size_t
 pqc_ota_rc_t pqc_update_end_session(uint8_t digest_out[PQC_OTA_SHA256_SIZE]);
 pqc_ota_rc_t pqc_update_activate_session(void);
 
+/* Vendor APDU handler for INS_PQC_UPDATE (0x74) (OTA-03). */
+int cmd_pqc_update(void);
+
 #endif

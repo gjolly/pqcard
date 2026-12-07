@@ -225,7 +225,7 @@ index 4eb7a58..5e56124 100644
      has_pw1 = has_pw2 = has_pw3 = false;
      algo_dec = EF_ALGO_PRIV2;
      algo_aut = EF_ALGO_PRIV3;
-@@ -1959,6 +1986,12 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
+@@ -1959,6 +1986,13 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
  #define INS_TERMINATE_DF    0xE6
  #define INS_VERSION         0xF1
  #define INS_VAULT           0xF2
@@ -234,11 +234,12 @@ index 4eb7a58..5e56124 100644
 +#define INS_PQC_LIST        0x71
 +#define INS_PQC_KEY         0x72
 +#define INS_PQC_SIGN        0x73
++#define INS_PQC_UPDATE      0x74
 +#endif
  
  static const cmd_t cmds[] = {
      { INS_GET_DATA, cmd_get_data },
-@@ -1980,6 +2013,12 @@ static const cmd_t cmds[] = {
+@@ -1980,6 +2013,13 @@ static const cmd_t cmds[] = {
      { INS_GET_NEXT_DATA, cmd_get_next_data },
      { INS_GET_BULK_DATA, cmd_get_bulk_data },
      { INS_VAULT, cmd_openpgp_vault },
@@ -247,6 +248,7 @@ index 4eb7a58..5e56124 100644
 +    { INS_PQC_LIST, cmd_pqc_list },
 +    { INS_PQC_KEY, cmd_pqc_key },
 +    { INS_PQC_SIGN, cmd_pqc_sign },
++    { INS_PQC_UPDATE, cmd_pqc_update },
 +#endif
      { 0x00, NULL }
  };

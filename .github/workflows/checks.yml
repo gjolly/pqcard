@@ -49,3 +49,37 @@ jobs:
           key: esp-idf-v5.5-${{ runner.os }}-${{ hashFiles('firmware/build.sh', 'firmware/prepare.sh') }}
       - name: Firmware build and analyzers
         run: nix run .#check -- firmware
+
+  qemu:
+    name: qemu-esp32s2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Enable KVM access if available
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+      - name: Cache ESP-IDF and its tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            esp-idf
+            .idf-tools
+          key: esp-idf-v5.5-${{ runner.os }}-${{ hashFiles('firmware/build.sh', 'firmware/prepare.sh') }}
+      - name: Cache pinned ESP32-S2 QEMU build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            build-qemu-ci/qemu-src
+            build-qemu-ci/qemu-build
+          key: esp32s2-qemu-${{ runner.os }}-${{ hashFiles('nix/qemu-pin.json', 'nix/qemu-vm.nix') }}
+      - name: Headless ESP32-S2 QEMU integration tests
+        run: nix run .#qemu-ci

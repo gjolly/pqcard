@@ -263,10 +263,14 @@ ctl() {{
         script_path.chmod(0o755)
 
         vm_console = self.out / "vm-console.log"
+        accel_args = (
+            ["-enable-kvm", "-cpu", "host"]
+            if os.access("/dev/kvm", os.R_OK | os.W_OK)
+            else ["-cpu", "max"]
+        )
         vm_cmd = [
             qemu_x86,
-            "-enable-kvm",
-            "-cpu", "host",
+            *accel_args,
             "-m", "512M",
             "-smp", "2",
             "-nographic",

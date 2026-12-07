@@ -149,6 +149,6 @@ in
   inherit qemuBuildDeps qemuIncludePath qemuLibraryPath qemuPkgConfigPath vmInitrd vmTools;
   vmKernel = "${kernel}/bzImage";
   vmQemuX86 = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";
-  vmPathExtra = "${pqcardPkg}/bin:${pkgs.linuxPackages.usbip}/bin:${pkgs.pcsclite}/bin:${pkgs.esptool}/bin:${pkgs.usbutils}/bin:${pkgs.openssh}/bin:${pkgs.bash}/bin:${pkgs.coreutils}/bin:${pkgs.python3}/bin";
+  vmPathExtra = "${pqcardPkg}/bin:${pkgs.linuxPackages.usbip}/bin:${pkgs.pcsclite}/bin:${pkgs.esptool}/bin:${pkgs.openssl}/bin:${pkgs.age}/bin:${pkgs.usbutils}/bin:${pkgs.openssh}/bin:${pkgs.bash}/bin:${pkgs.coreutils}/bin:${pkgs.python3.withPackages (ps: [ ps.pyscard ])}/bin";
   vmCcidDrivers = "${pkgs.ccid}/pcsc/drivers";
 }

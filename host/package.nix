@@ -1,4 +1,7 @@
 { lib
+, age
+, esptool
+, openssl
 , python3
 , makeWrapper
 , pinentry-gnome3
@@ -24,7 +27,7 @@ python3.pkgs.buildPythonApplication {
   dependencies = [ python3.pkgs.pyscard ];
 
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = [ python3.pkgs.pytestCheckHook ];
+  nativeCheckInputs = [ python3.pkgs.pytestCheckHook age esptool openssl ];
 
   preCheck = ''
     export PYTHONPATH="$PWD/src''${PYTHONPATH:+:$PYTHONPATH}"
@@ -33,7 +36,7 @@ python3.pkgs.buildPythonApplication {
   postInstall = ''
     for program in pqcard-agent pqcard; do
       wrapProgram $out/bin/$program \
-        --prefix PATH : ${lib.makeBinPath [ pinentry-gnome3 ]}
+        --prefix PATH : ${lib.makeBinPath [ pinentry-gnome3 age esptool openssl ]}
     done
 
     install -Dm644 ${./systemd/pqcard-agent.service.in} \

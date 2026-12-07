@@ -125,6 +125,30 @@ case "$TARGET" in
             --flash "$FLASH_IMG" \
             --qemu-build "$QEMU_BUILD"
         ;;
+    ota)
+        V1_BUILD="$WORK/fw-ota-v1"
+        V2_BUILD="$WORK/fw-ota-v2"
+        CRASH_BUILD="$WORK/fw-ota-crash"
+        echo "==> Building OTA v1 (0.4.0), v2 (0.4.1), and crash (0.4.2-crash) images"
+        if [[ ! -f "$V1_BUILD/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+            PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.0" BUILD_DIR="$V1_BUILD" bash "$ROOT/firmware/build.sh"
+        fi
+        if [[ ! -f "$V2_BUILD/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+            PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.1" BUILD_DIR="$V2_BUILD" bash "$ROOT/firmware/build.sh"
+        fi
+        if [[ ! -f "$CRASH_BUILD/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+            PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.2-crash" PQCARD_TEST_CRASH_ON_BOOT=1 BUILD_DIR="$CRASH_BUILD" bash "$ROOT/firmware/build.sh"
+        fi
+        OTA_V1_FLASH="$WORK/pqcard-ota-v1-4mb.bin"
+        (cd "$V1_BUILD" && esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$OTA_V1_FLASH" @flash_args)
+        python3 "$ROOT/tools/qemu/test_pqcard_ota.py" \
+            "$WORK/run-ota-$RUN_ID" \
+            --flash "$OTA_V1_FLASH" \
+            --v1-version "0.4.0" \
+            --v2-app "$V2_BUILD/pico_openpgp.bin" \
+            --crash-app "$CRASH_BUILD/pico_openpgp.bin" \
+            --qemu-build "$QEMU_BUILD"
+        ;;
     default|all)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
             "$WORK/run-boot-$RUN_ID" \

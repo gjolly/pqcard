@@ -451,7 +451,7 @@ static int map_ota_rc_to_sw(pqc_ota_rc_t rc) {
     case PQC_OTA_FAIL_BOUNDS:
     case PQC_OTA_FAIL_DIGEST:
     case PQC_OTA_FAIL_VERIFY:
-        return SW_WRONG_DATA();
+        return set_res_sw(0x6Au, 0x80u);
     case PQC_OTA_FAIL_INTERNAL:
     default:
         return SW_EXEC_ERROR();
@@ -486,7 +486,7 @@ static int handle_update_begin(void) {
     if (!parse_canonical_manifest(apdu.data, &manifest)) {
         free(pk);
         g_ota_session.last_error = PQC_OTA_ERR_MANIFEST;
-        return SW_WRONG_DATA();
+        return set_res_sw(0x6Au, 0x80u);
     }
 
     /* Verify ML-DSA-87 manifest signature BEFORE erasing the inactive slot. */
@@ -623,7 +623,7 @@ static int handle_update_set_key(void) {
             return SW_WRONG_LENGTH();
         }
         if (apdu.data[0] != PQC_OTA_MLDSA_LEVEL) {
-            return SW_WRONG_DATA();
+            return set_res_sw(0x6Au, 0x80u);
         }
         const uint8_t *new_pk = apdu.data + 1u;
         uint8_t digest[PQC_OTA_SHA256_SIZE];

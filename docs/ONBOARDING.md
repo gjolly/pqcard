@@ -1,0 +1,339 @@
+# PQCARD Onboarding and Firmware Update Guide
+
+This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / ESP32-S2):
+
+1. Generating and backing up your per-device signing key bundle.
+2. Downloading, verifying, and signing the latest published firmware release.
+3. Performing the initial flash over USB ROM download mode.
+4. Changing default PINs, provisioning the on-device ML-DSA-87 update key, and creating SSH keys.
+5. Applying future firmware updates over USB CCID (A/B OTA) — with no ROM download mode or UART required.
+
+> **Note on eFuses:** Following this guide burns **zero eFuses**. Your device remains recoverable over USB ROM download mode until you explicitly opt into hardware Secure Boot / eFuse lockdown (see [SECURITY-PLAN.md](SECURITY-PLAN.md)).
+
+## Contents
+
+- [Prerequisites](#prerequisites)
+- [1. Generate and Back Up Your Key Bundle](#1-generate-and-back-up-your-key-bundle)
+  - [1.1 Find your board's serial or MAC](#11-find-your-boards-serial-or-mac)
+  - [1.2 Generate the bundle](#12-generate-the-bundle)
+  - [1.3 Encrypt, back up, and rehearse restore](#13-encrypt-back-up-and-rehearse-restore)
+- [2. Download, Verify, and Sign the Latest Firmware](#2-download-verify-and-sign-the-latest-firmware)
+  - [2.1 Download and verify the release archive](#21-download-and-verify-the-release-archive)
+  - [2.2 Sign and export `esptool` artifacts](#22-sign-and-export-esptool-artifacts)
+- [3. Initial Flash Over USB ROM Download Mode](#3-initial-flash-over-usb-rom-download-mode)
+- [4. Set PINs, Provision the Update Key, and Create SSH Keys](#4-set-pins-provision-the-update-key-and-create-ssh-keys)
+  - [4.1 Change the default PINs](#41-change-the-default-pins)
+  - [4.2 Provision the on-device ML-DSA-87 update key](#42-provision-the-on-device-ml-dsa-87-update-key)
+  - [4.3 Provision SSH key(s)](#43-provision-ssh-keys)
+- [5. Updating Firmware Over USB CCID (A/B OTA)](#5-updating-firmware-over-usb-ccid-ab-ota)
+  - [5.1 Download and verify the new release](#51-download-and-verify-the-new-release)
+  - [5.2 Sign and upload over CCID](#52-sign-and-upload-over-ccid)
+  - [5.3 Confirm status and key persistence](#53-confirm-status-and-key-persistence)
+- [6. Rotating the ML-DSA-87 Update Key](#6-rotating-the-ml-dsa-87-update-key)
+- [7. Recovery and Troubleshooting](#7-recovery-and-troubleshooting)
+
+---
+
+## Prerequisites
+
+- **Hardware**: LOLIN S2 Mini (ESP32-S2) and a USB-C **data** cable.
+- **Host software**: `pqcard`, `pqcard-agent`, `esptool`, `espsecure`, `openssl` 3.5+ (with `ML-DSA-87`), `age`, `pinentry`, and a running `pcscd` service. Follow [INSTALL.md](INSTALL.md) for Ubuntu/Debian and NixOS setup instructions before starting.
+
+---
+
+## 1. Generate and Back Up Your Key Bundle
+
+Each PQCARD device gets its own offline key bundle containing:
+
+- `secure_boot_signing_key.pem` — RSA-3072 key used to sign the bootloader and app (ESP32-S2 Secure Boot v2 format).
+- `update_signing_key.pem` / `update_signing_key.pub.bin` — dedicated ML-DSA-87 key used to authorize CCID OTA manifests.
+- `flash_encryption_key.bin` — 64-byte per-device key (reserved for future Flash Encryption).
+- `device.json` — chip, device serial/MAC, and SHA-256 public-key fingerprints.
+
+### 1.1 Find your board's serial or MAC
+
+- **New / un-flashed board**: put the board into USB ROM download mode (hold **BOOT**, press and release **RST**, then release **BOOT**) and run:
+  ```sh
+  esptool --chip esp32s2 --port /dev/ttyACM0 chip-id
+  ```
+  Use the printed `MAC:` (for example `80:65:99:4f:3d:88`) as `<BOARD-SERIAL>`.
+- **Board already running PQCARD**: read the USB serial string:
+  ```sh
+  lsusb -d 2e8a:10ff -v 2>/dev/null | grep iSerial
+  ```
+
+### 1.2 Generate the bundle
+
+```sh
+pqcard keys init --serial <BOARD-SERIAL> --out keys-<BOARD-SERIAL>
+```
+
+Expected output:
+
+```text
+Created key bundle in keys-<BOARD-SERIAL>
+  chip=esp32s2 serial=<BOARD-SERIAL>
+  secure_boot_sha256=<64-hex>
+  update_signing_sha256=<64-hex>
+  flash_encryption_sha256=<64-hex>
+```
+
+### 1.3 Encrypt, back up, and rehearse restore
+
+Pack the bundle into an `age`-encrypted archive (prompts for a strong passphrase, or pass `--recipient age1...` to encrypt to an `age` public key):
+
+```sh
+pqcard keys pack --out pqcard-keys-<BOARD-SERIAL>.tar.age keys-<BOARD-SERIAL>
+```
+
+Rehearse decrypting the backup right away to verify your passphrase/identity and archive integrity:
+
+```sh
+pqcard keys unpack --out keys-verify pqcard-keys-<BOARD-SERIAL>.tar.age
+diff -ru keys-<BOARD-SERIAL> keys-verify
+rm -rf keys-verify
+```
+
+Store `pqcard-keys-<BOARD-SERIAL>.tar.age` in an offline backup (password manager, encrypted USB drive, etc.). Once verified, you can remove the plaintext `keys-<BOARD-SERIAL>/` directory — both `pqcard export` and `pqcard update` accept `.tar.age` directly (pass `--identity <keyfile>` if you encrypted with an `age` recipient instead of a passphrase).
+
+---
+
+## 2. Download, Verify, and Sign the Latest Firmware
+
+### 2.1 Download and verify the release archive
+
+Download the latest `pqcard-firmware-<VERSION>.zip` and `SHA256SUMS` from the [GitHub Releases page](https://github.com/gjolly/pqcard/releases):
+
+```sh
+VERSION=v0.4.0   # replace with the latest published tag
+BASE_URL="https://github.com/gjolly/pqcard/releases/download/${VERSION}"
+
+curl -fsSLO "${BASE_URL}/pqcard-firmware-${VERSION}.zip"
+curl -fsSLO "${BASE_URL}/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Or with the GitHub CLI:
+
+```sh
+gh release download --repo gjolly/pqcard \
+  --pattern "pqcard-firmware-*.zip" \
+  --pattern "SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Unzip the release into a working directory:
+
+```sh
+unzip -d pqcard-fw "pqcard-firmware-${VERSION}.zip"
+```
+
+### 2.2 Sign and export `esptool` artifacts
+
+Use `pqcard export` to sign the bootloader and application image with your device's RSA-3072 key, verify both signatures host-side via `espsecure`, and generate a self-contained `flash_args` directory:
+
+```sh
+pqcard export \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --build-dir pqcard-fw \
+  --out out-signed
+```
+
+Expected output:
+
+```text
+Exported signed esptool artifacts to out-signed
+  bootloader : bootloader.signed.bin
+  part table : partition-table.bin
+  otadata    : ota_data_initial.bin
+  app        : pico_openpgp.signed.bin
+  flash_args : flash_args
+```
+
+> `out-signed/flash_args` writes only `0x1000` (bootloader), `0x10000` (partition table), `0x18000` (`otadata`), and `0x20000` (`ota_0`). The key-storage partition `part0` (`0x200000`, 1 MB) is **not** touched, so any pre-existing SSH/OpenPGP keys on the card survive an A/B layout upgrade intact.
+
+---
+
+## 3. Initial Flash Over USB ROM Download Mode
+
+1. Put the LOLIN S2 Mini into **USB ROM download mode**:
+   - Hold the **BOOT** button (`GPIO0`),
+   - Press and release **RST**,
+   - Release **BOOT**.
+2. Confirm the ROM bootloader serial port appeared (usually `/dev/ttyACM0`):
+   ```sh
+   ls -la /dev/ttyACM*
+   ```
+3. Flash the signed A/B image:
+   ```sh
+   (cd out-signed && esptool --chip esp32s2 --port /dev/ttyACM0 write-flash @flash_args)
+   ```
+4. Press **RST** on the board to leave ROM download mode and boot into normal USB CCID mode.
+5. Verify the card responds and reports the expected firmware version and A/B OTA state:
+   ```sh
+   pqcard status
+   pqcard update-key status
+   ```
+   Expected output:
+   ```text
+   version=1 slots=8 pw1_retries=3 pw3_retries=3
+   levels=44,65,87
+   slot=0 boot=confirmed session=idle version=0.4.0 security_version=1
+   update_key=unprovisioned
+   ```
+   If you are upgrading an existing card, confirm your keys survived with `pqcard list`.
+
+---
+
+## 4. Set PINs, Provision the Update Key, and Create SSH Keys
+
+### 4.1 Change the default PINs
+
+Fresh cards ship with the standard OpenPGP defaults: Signing PIN (`PW1`) = `123456`, Admin PIN (`PW3`) = `12345678`. Change both immediately:
+
+```sh
+pqcard pin change --pin pw3
+pqcard pin change --pin pw1
+```
+
+### 4.2 Provision the on-device ML-DSA-87 update key
+
+Store your bundle's ML-DSA-87 public key on the card (prompts for Admin PIN / `PW3`):
+
+```sh
+pqcard update-key provision --keys pqcard-keys-<BOARD-SERIAL>.tar.age
+pqcard update-key status
+```
+
+Expected output:
+
+```text
+Provisioned ML-DSA-87 update key sha256=<64-hex>
+slot=0 boot=confirmed session=idle version=0.4.0 security_version=1
+update_key=ML-DSA-87 sha256=<64-hex>
+```
+
+Verify that the printed `sha256` matches `update_signing.public_key_sha256` in your key bundle's `device.json`. Unplug and replug the USB cable and run `pqcard update-key status` once more to confirm persistence.
+
+### 4.3 Provision SSH key(s)
+
+Generate a post-quantum composite SSH key on the card (private material never leaves the device; prompts for Admin PIN / `PW3`):
+
+```sh
+pqcard keygen --alg ssh-mldsa44-ed25519 --comment "user@host"
+pqcard list
+```
+
+For legacy servers or GitHub (until they support composite ML-DSA keys), you can also generate a transitional `ecdsa-sha2-nistp521` key in another slot:
+
+```sh
+pqcard keygen --alg ecdsa-sha2-nistp521 --comment "user@host-github"
+```
+
+Start the SSH agent and verify the keys are visible to OpenSSH:
+
+```sh
+pqcard agent
+eval "$(pqcard env)"
+ssh-add -l
+```
+
+---
+
+## 5. Updating Firmware Over USB CCID (A/B OTA)
+
+After initial onboarding, you **do not** need ROM download mode, `esptool`, or a UART adapter to update firmware. Updates are streamed directly over USB CCID into the inactive A/B slot (`ota_0` ↔ `ota_1`), dual-signed with your RSA-3072 and ML-DSA-87 keys, and automatically rolled back by the bootloader if the new image fails to boot.
+
+### 5.1 Download and verify the new release
+
+```sh
+NEW_VERSION=v0.4.1   # replace with the target release tag
+BASE_URL="https://github.com/gjolly/pqcard/releases/download/${NEW_VERSION}"
+
+curl -fsSLO "${BASE_URL}/pqcard-firmware-${NEW_VERSION}.zip"
+curl -fsSLO "${BASE_URL}/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+unzip -d pqcard-fw-new "pqcard-firmware-${NEW_VERSION}.zip"
+```
+
+### 5.2 Sign and upload over CCID
+
+Run `pqcard update` with your key bundle and the new `pico_openpgp.bin`:
+
+```sh
+pqcard update \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  pqcard-fw-new/pico_openpgp.bin
+```
+
+What happens automatically:
+
+1. **Host-side dual signing**: `pqcard` signs `pico_openpgp.bin` with your RSA-3072 key (`espsecure`), verifies the RSA signature, builds the 120-byte canonical OTA manifest, and signs it with your ML-DSA-87 key.
+2. **Pre-erase authorization**: prompts for your Admin PIN (`PW3`) and sends the signed manifest (`BEGIN`). The card verifies the ML-DSA-87 signature against its provisioned update key **before** erasing the inactive flash slot.
+3. **Chunked CCID streaming**: streams the ~590 KB signed image in 4 KB chunks (~12 seconds on real hardware).
+4. **Verification & activation**: the card verifies the streamed SHA-256 digest and runs `esp_ota_end()`, marks the new slot as `PENDING_VERIFY`, and reboots automatically.
+5. **Self-test & confirmation**: the new firmware boots, runs its startup self-test, confirms the slot (`esp_ota_mark_app_valid_cancel_rollback()`), and re-enumerates over USB CCID. `pqcard update` reconnects and verifies the slot switch and new version string.
+
+Expected output:
+
+```text
+Updated slot 0 -> 1 (0.4.0 -> 0.4.1, boot=confirmed, 589824 bytes in 12.2s)
+```
+
+### 5.3 Confirm status and key persistence
+
+```sh
+pqcard update-key status
+pqcard list
+```
+
+Your existing SSH keys in `part0` remain untouched across every OTA update.
+
+---
+
+## 6. Rotating the ML-DSA-87 Update Key
+
+If you want to rotate your on-device ML-DSA-87 update key (for example on a schedule or after retiring a backup medium), generate a new bundle and authorize the rotation with the current key (requires Admin PIN / `PW3`):
+
+```sh
+pqcard keys init --serial <BOARD-SERIAL> --out keys-v2
+pqcard keys pack --out pqcard-keys-<BOARD-SERIAL>-v2.tar.age keys-v2
+
+pqcard update-key rotate \
+  --old-keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --new-keys pqcard-keys-<BOARD-SERIAL>-v2.tar.age
+
+pqcard update-key status
+```
+
+The rotation statement is signed by the old ML-DSA-87 key; once committed, updates signed with the old key are immediately rejected (`0x6982`, exit code `2`).
+
+> **Important:** Once hardware Secure Boot v2 is enabled on a device, the RSA-3072 Secure Boot digest in eFuse is immutable. Keep your original `secure_boot_signing_key.pem` backed up even if you rotate the ML-DSA-87 update key.
+
+---
+
+## 7. Recovery and Troubleshooting
+
+Every failure path leaves the active OTA slot bootable and preserves `part0` keys:
+
+| Exit code | Error | Cause | What to do |
+| --- | --- | --- | --- |
+| `2` | `ManifestAuthError` (`0x6982`) | Wrong ML-DSA-87 key or unauthorized manifest (inactive slot was **not** erased) | Check you passed the matching key bundle for this device (`pqcard update-key status`). |
+| `3` | `ImageVerifyError` (`0x6A80`) | Corrupt image, digest mismatch, or invalid RSA-3072 signature at `END` | Re-verify `SHA256SUMS` on the downloaded firmware and retry `pqcard update`. |
+| `4` | `TransferError` | USB disconnect, power loss, or transport timeout mid-stream | Replug USB, confirm `pqcard update-key status` shows `session=idle` on the previous slot, and retry. |
+| `5` | `RollbackDetectedError` | New firmware crashed or failed self-test and the bootloader automatically rolled back | The card is already safely back on the previous working slot. Do not re-flash the broken image. |
+| `6` | `ReconnectTimeoutError` | Card did not re-enumerate within `--reconnect-timeout` (default `60` s) | Unplug and replug USB, then run `pqcard update-key status` to see which slot booted. |
+
+### Wrong Admin PIN (`0x63Cx`)
+
+Entering an incorrect `PW3` returns `Card returned 63C<remaining>` (3 retries total). A single successful `PW3` entry resets the counter to `3`. Do not exhaust all 3 retries.
+
+### Power loss mid-update
+
+Unplugging USB during `pqcard update` is safe: `otadata` is only updated after the full image has been written and verified at `END`. Replug the card, confirm `pqcard update-key status` shows `boot=confirmed session=idle` on your previous slot, and retry the update.
+
+### Further reading
+
+- [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, APDU wire format, and protocol reference
+- [OTA-VALIDATION.md](OTA-VALIDATION.md) — QEMU and physical LOLIN S2 Mini validation results
+- [SECURITY-PLAN.md](SECURITY-PLAN.md) — roadmap for eFuse HMAC, Secure Boot v2, and Flash Encryption

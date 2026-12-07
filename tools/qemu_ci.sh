@@ -69,7 +69,7 @@ ensure_qemu() {
     mkdir -p "$QEMU_BUILD"
     if [[ ! -f "$QEMU_BUILD/build.ninja" ]]; then
         echo "==> Configuring QEMU (xtensa-softmmu) in $QEMU_BUILD"
-        (cd "$QEMU_BUILD" && "$src_dir/configure" --target-list=xtensa-softmmu --disable-werror --disable-docs)
+        (cd "$QEMU_BUILD" && "$src_dir/configure" --target-list=xtensa-softmmu --disable-fdt --disable-werror --disable-docs)
     fi
     echo "==> Building qemu-system-xtensa and esp-qtest"
     ninja -C "$QEMU_BUILD" -j"$(nproc)" qemu-system-xtensa tests/qtest/esp/esp-qtest

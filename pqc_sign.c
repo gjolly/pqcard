@@ -12,6 +12,16 @@
 #include "mbedtls/eddsa.h"
 #include "mbedtls/md.h"
 #include "mbedtls/platform_util.h"
+#include "sdkconfig.h"
+
+/* Refuse to build with SPI PSRAM enabled. Plaintext private keys (private_record,
+ * ml_secret) and mbedTLS ECDSA/EdDSA signing temporaries are allocated via standard
+ * malloc()/calloc(), which ESP-IDF can route to external/in-package SPI PSRAM
+ * (e.g. on ESP32-S2FN4R2) when CONFIG_SPIRAM is enabled. Keep all secrets in
+ * internal SRAM. */
+#ifdef CONFIG_SPIRAM
+#error "CONFIG_SPIRAM must remain disabled so plaintext keys and signing temporaries stay in internal SRAM"
+#endif
 
 #define MLD_CONFIG_API_NO_SUPERCOP 1
 #define MLD_CONFIG_API_PARAMETER_SET 44

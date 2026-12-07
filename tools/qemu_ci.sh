@@ -4,11 +4,13 @@
 #
 # Targets:
 #   default   Build/verify pinned QEMU + PQCARD 4MB flash, run all verified tests
-#             (boot, rom-usb, normal CCID + signing, ROM USB flash + persistence)
+#             (boot, rom-usb, normal CCID + signing, ROM USB flash + persistence,
+#             and CCID A/B dual-signature OTA + power-loss + rollback matrix)
 #   boot      Run PQCARD UART0 boot & BOOT-button acceptance only
 #   rom-usb   Run Linux KVM USB/IP ROM enumeration, esptool transfer & reconnect
 #   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval + 0x6600
 #   flash     Run ROM USB esptool write-flash + return to CCID + key persistence
+#   ota       Run full 8-step CCID A/B dual-signature OTA + power-loss + rollback matrix
 #
 # Environment overrides:
 #   QEMU_SRC        Local git checkout of ESP32-S2 QEMU (verified against nix/qemu-pin.json)
@@ -100,6 +102,31 @@ ensure_pqcard_flash
 RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
 ulimit -c 0
 
+run_ota_matrix() {
+    local v1_build="$WORK/fw-ota-v1"
+    local v2_build="$WORK/fw-ota-v2"
+    local crash_build="$WORK/fw-ota-crash"
+    echo "==> Building OTA v1 (0.4.0), v2 (0.4.1), and crash (0.4.2-crash) images"
+    if [[ ! -f "$v1_build/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.0" BUILD_DIR="$v1_build" bash "$ROOT/firmware/build.sh"
+    fi
+    if [[ ! -f "$v2_build/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.1" BUILD_DIR="$v2_build" bash "$ROOT/firmware/build.sh"
+    fi
+    if [[ ! -f "$crash_build/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.2-crash" PQCARD_TEST_CRASH_ON_BOOT=1 BUILD_DIR="$crash_build" bash "$ROOT/firmware/build.sh"
+    fi
+    local ota_v1_flash="$WORK/pqcard-ota-v1-4mb.bin"
+    (cd "$v1_build" && esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$ota_v1_flash" @flash_args)
+    python3 "$ROOT/tools/qemu/test_pqcard_ota.py" \
+        "$WORK/run-ota-$RUN_ID" \
+        --flash "$ota_v1_flash" \
+        --v1-version "0.4.0" \
+        --v2-app "$v2_build/pico_openpgp.bin" \
+        --crash-app "$crash_build/pico_openpgp.bin" \
+        --qemu-build "$QEMU_BUILD"
+}
+
 case "$TARGET" in
     boot)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
@@ -126,28 +153,7 @@ case "$TARGET" in
             --qemu-build "$QEMU_BUILD"
         ;;
     ota)
-        V1_BUILD="$WORK/fw-ota-v1"
-        V2_BUILD="$WORK/fw-ota-v2"
-        CRASH_BUILD="$WORK/fw-ota-crash"
-        echo "==> Building OTA v1 (0.4.0), v2 (0.4.1), and crash (0.4.2-crash) images"
-        if [[ ! -f "$V1_BUILD/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
-            PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.0" BUILD_DIR="$V1_BUILD" bash "$ROOT/firmware/build.sh"
-        fi
-        if [[ ! -f "$V2_BUILD/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
-            PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.1" BUILD_DIR="$V2_BUILD" bash "$ROOT/firmware/build.sh"
-        fi
-        if [[ ! -f "$CRASH_BUILD/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
-            PQCARD_FORCE_STAGE=1 PQCARD_APP_VERSION="0.4.2-crash" PQCARD_TEST_CRASH_ON_BOOT=1 BUILD_DIR="$CRASH_BUILD" bash "$ROOT/firmware/build.sh"
-        fi
-        OTA_V1_FLASH="$WORK/pqcard-ota-v1-4mb.bin"
-        (cd "$V1_BUILD" && esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$OTA_V1_FLASH" @flash_args)
-        python3 "$ROOT/tools/qemu/test_pqcard_ota.py" \
-            "$WORK/run-ota-$RUN_ID" \
-            --flash "$OTA_V1_FLASH" \
-            --v1-version "0.4.0" \
-            --v2-app "$V2_BUILD/pico_openpgp.bin" \
-            --crash-app "$CRASH_BUILD/pico_openpgp.bin" \
-            --qemu-build "$QEMU_BUILD"
+        run_ota_matrix
         ;;
     default|all)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
@@ -166,9 +172,10 @@ case "$TARGET" in
             "$WORK/run-flash-$RUN_ID" \
             --flash "$FLASH_IMG" \
             --qemu-build "$QEMU_BUILD"
+        run_ota_matrix
         ;;
     *)
-        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash)" >&2
+        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash, ota)" >&2
         exit 2
         ;;
 esac

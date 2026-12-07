@@ -71,7 +71,12 @@ class SlotArgs(Protocol):
 
 
 class DeleteArgs(Protocol):
-    slot: int
+    slot: int | None
+    all: bool
+    yes: bool
+
+
+class ResetArgs(Protocol):
     yes: bool
 
 
@@ -633,8 +638,55 @@ def command_pubkey(connection: CardConnection, raw_args: object) -> None:
     print(line)
 
 
+def _slot_fingerprint(connection: CardConnection, record: pqc.ListRecord) -> str:
+    try:
+        _, line = slot_key_line(connection, record)
+        blob = base64.b64decode(line.split()[1])
+        return pqc.fingerprint(blob)
+    except (CardStatus, ValueError):
+        return "unavailable"
+
+
+def _record_slot(record: pqc.ListRecord) -> int:
+    return record["slot"]
+
+
+def delete_all_keys(connection: CardConnection, *, assume_yes: bool = False) -> int:
+    records = sorted(read_records(connection), key=_record_slot)
+    if not records:
+        print("no SSH key slots occupied; nothing to delete")
+        return 0
+    targets = [
+        (rec["slot"], _slot_fingerprint(connection, rec), rec["comment"])
+        for rec in records
+    ]
+    slot_list = ", ".join(str(slot) for slot, _, _ in targets)
+    confirm_action(
+        f"Delete all {len(targets)} occupied SSH key slot(s) ({slot_list})? "
+        "PINs and update key are preserved. This cannot be undone.",
+        assume_yes,
+    )
+    verify_pin(connection, PW3)
+    for slot, fingerprint, comment in targets:
+        apdu(connection, PQC_INS_KEY, PQC_KEY_DELETE, slot)
+        detail = f"deleted slot {slot} ({fingerprint})"
+        if comment:
+            detail = f"{detail} {comment}"
+        print(detail)
+    print(
+        f"soft reset complete: deleted {len(targets)} slot(s); "
+        "PINs and update key preserved"
+    )
+    return len(targets)
+
+
 def command_delete(connection: CardConnection, raw_args: object) -> None:
     args = cast("DeleteArgs", raw_args)
+    if args.all:
+        delete_all_keys(connection, assume_yes=args.yes)
+        return
+    if args.slot is None:
+        raise ValueError("specify --slot N or --all")
     records = read_records(connection)
     record = find_record(records, args.slot)
     if record is None:
@@ -648,6 +700,11 @@ def command_delete(connection: CardConnection, raw_args: object) -> None:
     verify_pin(connection, PW3)
     apdu(connection, PQC_INS_KEY, PQC_KEY_DELETE, args.slot)
     print(f"deleted slot {args.slot}")
+
+
+def command_reset(connection: CardConnection, raw_args: object) -> None:
+    args = cast("ResetArgs", raw_args)
+    delete_all_keys(connection, assume_yes=args.yes)
 
 
 def command_pin_change(connection: CardConnection, raw_args: object) -> None:
@@ -779,14 +836,31 @@ def build_parser() -> argparse.ArgumentParser:
     get.add_argument("--alg", choices=pqc.ALGORITHMS)
     get.set_defaults(func=command_pubkey)
 
-    delete = commands.add_parser("delete", help="erase a slot")
-    delete.add_argument("--slot", type=int, required=True)
+    delete = commands.add_parser("delete", help="erase one or all SSH key slots")
+    delete_target = delete.add_mutually_exclusive_group(required=True)
+    delete_target.add_argument("--slot", type=int, help="slot index to delete (0..7)")
+    delete_target.add_argument(
+        "--all",
+        action="store_true",
+        help="delete all occupied SSH key slots (preserves PINs and update key)",
+    )
     delete.add_argument(
         "--yes",
         action="store_true",
         help="confirm deletion without asking",
     )
     delete.set_defaults(func=command_delete)
+
+    reset = commands.add_parser(
+        "reset",
+        help="soft reset: delete all occupied SSH key slots (preserves PINs and update key)",
+    )
+    reset.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm deletion without asking",
+    )
+    reset.set_defaults(func=command_reset)
 
     pin = commands.add_parser("pin", help="change a card PIN")
     pin_commands = pin.add_subparsers(dest="pin_command", required=True)

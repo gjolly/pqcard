@@ -14,12 +14,15 @@ from unittest import mock
 
 from pqcard import bringup, keyfile
 from pqcard import encoding as pqc
+from pqcard.transport import CardStatus
 
 from .support import TypedTestCase
 from .test_agent import FakeConnection, list_record, public_response
 from .test_keyfile import ed25519_import_key, private_key_file
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pqcard.transport import CardConnection
 
 
@@ -315,6 +318,136 @@ class StatusParsingTests(TypedTestCase):
             )
         with self.assertRaises(ValueError):
             bringup.parse_status(self._build_status_bytes(hmac_block=6))
+
+
+class _MultiSlotCard:
+    """Minimal CardConnection fake supporting multiple slots and PW3 delete."""
+
+    def __init__(
+        self,
+        slots: dict[int, tuple[bytes, bytes]],
+        *,
+        pw3: bytes = b"12345678",
+    ) -> None:
+        self.slots = dict(slots)  # slot -> (list_record_bytes, public_response_bytes)
+        self.pw3 = pw3
+        self.pw3_verified = False
+        self.deleted_slots: list[int] = []
+
+    def transmit(self, command: Sequence[int], /) -> tuple[list[int], int, int]:
+        ins, p1, p2 = command[1], command[2], command[3]
+        if ins == bringup.PQC_INS_LIST:
+            payload = b"".join(self.slots[s][0] for s in sorted(self.slots))
+            return list(payload), 0x90, 0x00
+        if ins == bringup.PQC_INS_KEY and p1 == bringup.PQC_KEY_GET_PUBLIC:
+            if p2 not in self.slots:
+                return [], 0x6A, 0x88
+            return list(self.slots[p2][1]), 0x90, 0x00
+        if ins == 0x20 and p2 == bringup.PW3:
+            lc = command[4]
+            pin = bytes(command[5 : 5 + lc])
+            if pin != self.pw3:
+                return [], 0x63, 0xC2
+            self.pw3_verified = True
+            return [], 0x90, 0x00
+        if ins == bringup.PQC_INS_KEY and p1 == bringup.PQC_KEY_DELETE:
+            if not self.pw3_verified:
+                return [], 0x69, 0x82
+            if p2 not in self.slots:
+                return [], 0x6A, 0x88
+            del self.slots[p2]
+            self.deleted_slots.append(p2)
+            return [], 0x90, 0x00
+        return [], 0x6D, 0x00
+
+    def disconnect(self) -> None:
+        return None
+
+
+class _TtyStdin:
+    def isatty(self) -> bool:
+        return True
+
+
+def _verify_good_pw3(connection: CardConnection, reference: int) -> None:
+    bringup.apdu(connection, 0x20, 0, reference, b"12345678")
+
+
+def _verify_bad_pw3(connection: CardConnection, reference: int) -> None:
+    bringup.apdu(connection, 0x20, 0, reference, b"wrongpin")
+
+
+class SoftResetCommandTests(TypedTestCase):
+    def _make_card_with_two_slots(self) -> tuple[_MultiSlotCard, str]:
+        key = ed25519_import_key()
+        pub = public_response(key.mldsa_public, key.classical_public)
+        fp = pqc.fingerprint(key.public_blob)
+        card = _MultiSlotCard(
+            {
+                0: (make_record(key, comment=b"work", slot=0), pub),
+                3: (make_record(key, comment=b"backup", slot=3), pub),
+            }
+        )
+        return card, fp
+
+    def test_reset_deletes_all_occupied_slots_and_reports_details(self) -> None:
+        card, fp = self._make_card_with_two_slots()
+        output = io.StringIO()
+        with (
+            mock.patch.object(bringup, "verify_pin", _verify_good_pw3),
+            contextlib.redirect_stdout(output),
+        ):
+            bringup.command_reset(card, argparse.Namespace(yes=True))
+        self.assertEqual(card.deleted_slots, [0, 3])
+        self.assertEqual(card.slots, {})
+        text = output.getvalue()
+        self.assertIn(f"deleted slot 0 ({fp}) work", text)
+        self.assertIn(f"deleted slot 3 ({fp}) backup", text)
+        self.assertIn("deleted 2 slot(s)", text)
+
+    def test_delete_all_delegates_to_soft_reset(self) -> None:
+        card, _ = self._make_card_with_two_slots()
+        output = io.StringIO()
+        with (
+            mock.patch.object(bringup, "verify_pin", _verify_good_pw3),
+            contextlib.redirect_stdout(output),
+        ):
+            bringup.command_delete(
+                card, argparse.Namespace(slot=None, all=True, yes=True)
+            )
+        self.assertEqual(card.deleted_slots, [0, 3])
+
+    def test_reset_empty_card_is_clean_noop(self) -> None:
+        card = _MultiSlotCard({})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            bringup.command_reset(card, argparse.Namespace(yes=False))
+        self.assertEqual(card.deleted_slots, [])
+        self.assertIn("nothing to delete", output.getvalue())
+
+    def test_reset_wrong_pw3_deletes_nothing(self) -> None:
+        card, _ = self._make_card_with_two_slots()
+        caught: CardStatus | None = None
+        try:
+            with mock.patch.object(bringup, "verify_pin", _verify_bad_pw3):
+                bringup.command_reset(card, argparse.Namespace(yes=True))
+        except CardStatus as exc:
+            caught = exc
+        assert caught is not None
+        self.assertEqual(caught.status, 0x63C2)
+        self.assertEqual(card.deleted_slots, [])
+        self.assertEqual(sorted(card.slots), [0, 3])
+
+    def test_reset_confirmation_refusal_deletes_nothing(self) -> None:
+        card, _ = self._make_card_with_two_slots()
+        with (
+            mock.patch.object(bringup.sys, "stdin", _TtyStdin()),
+            mock.patch("builtins.input", return_value="n"),
+            self.assertRaises(ValueError),
+        ):
+            bringup.command_reset(card, argparse.Namespace(yes=False))
+        self.assertEqual(card.deleted_slots, [])
+        self.assertEqual(sorted(card.slots), [0, 3])
 
 
 class EnvCommandTests(TypedTestCase):

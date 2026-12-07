@@ -17,6 +17,9 @@ export PQCARD_FORCE_STAGE="${PQCARD_FORCE_STAGE:-0}"
 if [[ ! -e /etc/NIXOS ]]; then
     unset LD_LIBRARY_PATH
 fi
+# Isolate ESP-IDF's Python 3.12 virtualenv from host/Nix PYTHONPATH (e.g.
+# Python 3.14 esptool/click/cryptography packages exported by `nix develop`).
+unset PYTHONPATH
 
 bash "$root/firmware/prepare.sh"
 if [[ ! -d "$idf/.git" ]]; then

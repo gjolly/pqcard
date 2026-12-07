@@ -19,8 +19,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+
+  codeql:
+    uses: ./.github/workflows/codeql.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
   build:
     name: build-firmware
+    needs: [checks, codeql]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:

@@ -6,17 +6,26 @@ tests and the SSH agent's request handling can be exercised without pyscard.
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from .encoding import ListRecord
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from smartcard.pcsc.PCSCReader import Connection
 
 AID = bytes.fromhex("d27600012401")
+
+# Firmware CCID framing limits (ADR-001: USB_BUFFER_SIZE=5120, CCID header=10).
+USB_BUFFER_SIZE = 5120
+CCID_HEADER_SIZE = 10
+MAX_CCID_APDU_SIZE = USB_BUFFER_SIZE - CCID_HEADER_SIZE
+# 4-byte header + 3-byte extended Lc + 2-byte extended Le = 9 bytes overhead.
+MAX_EXTENDED_APDU_DATA = MAX_CCID_APDU_SIZE - 9
+MAX_UPDATE_CHUNK_SIZE = 4096
 
 
 @runtime_checkable
@@ -56,6 +65,31 @@ class CardUnavailable(Exception):
     """The reader, card, or card application is not reachable."""
 
 
+class TransferTimeout(CardUnavailable):
+    """A multi-APDU transfer exceeded its wall-clock deadline."""
+
+
+def _transmit_and_chain(
+    connection: CardConnection,
+    command: list[int],
+    response_size: int,
+) -> bytes:
+    output = bytearray()
+    while True:
+        response, sw1, sw2 = connection.transmit(command)
+        output.extend(response)
+        if len(output) > response_size:
+            raise ValueError("unexpected APDU response length")
+        if (sw1, sw2) == (0x90, 0):
+            return bytes(output)
+        if sw1 != 0x61:
+            raise CardStatus(sw1 << 8 | sw2)
+        remaining = response_size - len(output)
+        if remaining <= 0 or not response:
+            raise ValueError("invalid APDU continuation")
+        command = [0, 0xC0, 0, 0, min(remaining, sw2 or 256) % 256]
+
+
 def apdu(
     connection: CardConnection,
     ins: int,
@@ -72,20 +106,123 @@ def apdu(
         command += [len(data), *data]
     if response_size:
         command.append(min(response_size, 256) % 256)
-    output = bytearray()
-    while True:
-        response, sw1, sw2 = connection.transmit(command)
-        output.extend(response)
-        if len(output) > response_size:
-            raise ValueError("unexpected APDU response length")
-        if (sw1, sw2) == (0x90, 0):
-            return bytes(output)
-        if sw1 != 0x61:
-            raise CardStatus(sw1 << 8 | sw2)
-        remaining = response_size - len(output)
-        if remaining <= 0 or not response:
-            raise ValueError("invalid APDU continuation")
-        command = [0, 0xC0, 0, 0, min(remaining, sw2 or 256) % 256]
+    return _transmit_and_chain(connection, command, response_size)
+
+
+def apdu_extended(
+    connection: CardConnection,
+    ins: int,
+    p1: int,
+    p2: int,
+    data: bytes = b"",
+    response_size: int = 0,
+) -> bytes:
+    """Send a short or ISO 7816-4 extended APDU within CCID buffer limits."""
+    if len(data) <= 255 and response_size <= 256:
+        return apdu(connection, ins, p1, p2, data, response_size)
+    if len(data) > MAX_EXTENDED_APDU_DATA:
+        raise ValueError(
+            f"extended APDU payload {len(data)} exceeds CCID limit "
+            f"{MAX_EXTENDED_APDU_DATA}"
+        )
+    if response_size < 0 or response_size > 65536:
+        raise ValueError("response_size must be in 0..65536")
+
+    command = [0, ins, p1, p2]
+    if data:
+        command += [0x00, (len(data) >> 8) & 0xFF, len(data) & 0xFF, *data]
+        if response_size:
+            le = 0 if response_size == 65536 else response_size
+            command += [(le >> 8) & 0xFF, le & 0xFF]
+    elif response_size:
+        le = 0 if response_size == 65536 else response_size
+        command += [0x00, (le >> 8) & 0xFF, le & 0xFF]
+
+    if len(command) > MAX_CCID_APDU_SIZE:
+        raise ValueError(
+            f"APDU length {len(command)} exceeds CCID limit {MAX_CCID_APDU_SIZE}"
+        )
+    return _transmit_and_chain(connection, command, response_size)
+
+
+def stream_update_chunks(
+    connection: CardConnection,
+    ins: int,
+    p1: int,
+    p2: int,
+    image: bytes,
+    *,
+    chunk_size: int = MAX_UPDATE_CHUNK_SIZE,
+    timeout_seconds: float = 120.0,
+    max_retries: int = 2,
+    abort_fn: Callable[[], None] | None = None,
+    progress_fn: Callable[[int, int], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Stream ``image`` as offset-prefixed extended APDUs with timeout and abort."""
+    if not image:
+        raise ValueError("update image must not be empty")
+    if chunk_size <= 0 or chunk_size > MAX_UPDATE_CHUNK_SIZE:
+        raise ValueError(f"chunk_size must be in 1..{MAX_UPDATE_CHUNK_SIZE}")
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
+    if max_retries < 0:
+        raise ValueError("max_retries must be non-negative")
+
+    deadline = clock() + timeout_seconds
+    total = len(image)
+    offset = 0
+
+    def _safe_abort() -> None:
+        if abort_fn is not None:
+            with suppress(Exception):
+                abort_fn()
+
+    while offset < total:
+        if clock() > deadline:
+            _safe_abort()
+            raise TransferTimeout(
+                f"update transfer timed out at {offset}/{total} bytes"
+            )
+        chunk = image[offset : offset + chunk_size]
+        payload = offset.to_bytes(4, "big") + chunk
+        expected_next = offset + len(chunk)
+
+        attempt = 0
+        while True:
+            try:
+                reply = apdu_extended(
+                    connection,
+                    ins,
+                    p1,
+                    p2,
+                    payload,
+                    response_size=4,
+                )
+                break
+            except CardStatus:
+                _safe_abort()
+                raise
+            except Exception:
+                attempt += 1
+                if attempt > max_retries or clock() > deadline:
+                    _safe_abort()
+                    raise
+
+        if len(reply) != 4:
+            _safe_abort()
+            raise ValueError(f"unexpected DATA response length {len(reply)}")
+        card_next = int.from_bytes(reply, "big")
+        if card_next != expected_next:
+            _safe_abort()
+            raise ValueError(
+                f"card reported offset {card_next}, expected {expected_next}"
+            )
+        offset = expected_next
+        if progress_fn is not None:
+            progress_fn(offset, total)
+
+    return offset
 
 
 def reader_names() -> list[str]:

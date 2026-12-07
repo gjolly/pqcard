@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 313b15a..f721dc8 100644
+index 313b15a..1603721 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -25,6 +25,8 @@ set(USB_PID 0x10FF)
@@ -28,10 +28,10 @@ index 313b15a..f721dc8 100644
  if(NOT ESP_PLATFORM)
      set(SOURCES ${PICOKEYS_SOURCES})
 diff --git a/src/openpgp/CMakeLists.txt b/src/openpgp/CMakeLists.txt
-index 595f7ca..211120b 100644
+index 595f7ca..fb06ac6 100644
 --- a/src/openpgp/CMakeLists.txt
 +++ b/src/openpgp/CMakeLists.txt
-@@ -1,5 +1,6 @@
+@@ -1,7 +1,8 @@
 +list(APPEND SOURCES pqc_sign.c pqc_update.c)
  idf_component_register(
      SRCS ${SOURCES}
@@ -39,8 +39,10 @@ index 595f7ca..211120b 100644
 -    REQUIRES mbedtls efuse pico-keys-sdk
 +    REQUIRES mbedtls efuse pico-keys-sdk mldsa44 mldsa65 mldsa87 esp_hw_support app_update
  )
+ if(OPENPGP_TEST_INIT_LEGACY_PIN)
+     target_compile_definitions(${COMPONENT_LIB} PRIVATE OPENPGP_TEST_INIT_LEGACY_PIN=1)
 diff --git a/src/openpgp/files.c b/src/openpgp/files.c
-index 38bff2c..1bdcf20 100644
+index 38bff2c..5ad8ab5 100644
 --- a/src/openpgp/files.c
 +++ b/src/openpgp/files.c
 @@ -17,6 +17,10 @@
@@ -133,7 +135,7 @@ index 0401561..00aa2b5 100644
          return openpgp_vault_backup_authorized(OPENPGP_VAULT_APP_OPENPGP);
      }
 diff --git a/src/openpgp/openpgp.c b/src/openpgp/openpgp.c
-index 4eb7a58..5e56124 100644
+index 4eb7a58..31ebf01 100644
 --- a/src/openpgp/openpgp.c
 +++ b/src/openpgp/openpgp.c
 @@ -22,6 +22,10 @@
@@ -147,7 +149,7 @@ index 4eb7a58..5e56124 100644
  #include "serial.h"
  #include "version.h"
  #include "random.h"
-@@ -300,23 +303,38 @@ char atr_openpgp[] = {
+@@ -300,28 +304,47 @@ char atr_openpgp[] = {
  int openpgp_process_apdu(void);
  
  extern uint32_t board_button_read(void);
@@ -190,7 +192,16 @@ index 4eb7a58..5e56124 100644
  void signal_private_key_use(uint16_t uif_fid) {
  #ifndef ENABLE_EMULATION
      file_t *ef = file_search_by_fid(uif_fid, NULL, SPECIFY_ANY);
-@@ -486,6 +504,15 @@ void scan_files_openpgp(void) {
+     if (ef == NULL || ef->data == NULL || file_get_data(ef)[0] == 0) {
++#ifdef ENABLE_PQCARD
++        led_blink_n_times(2, LED_COLOR_GREEN, 100, 100);
++#else
+         led_blink_n_times(3, LED_COLOR_GREEN, 100, 100);
++#endif
+     }
+ #else
+     (void)uif_fid;
+@@ -486,6 +509,15 @@ void scan_files_openpgp(void) {
              file_put_data(ef, CONST_BYTE_ARRAY(def, sizeof(def)));
          }
      }
@@ -206,7 +217,7 @@ index 4eb7a58..5e56124 100644
      if ((ef = file_search_by_fid(EF_KDF, NULL, SPECIFY_ANY))) {
          if (!ef->data) {
              printf("KDF is empty. Initializing to default\r\n");
-@@ -1249,12 +1277,18 @@ void init_openpgp(void) {
+@@ -1250,12 +1282,18 @@ static void init_openpgp(void) {
      algo_aut = EF_ALGO_PRIV3;
      pk_dec = EF_PK_DEC;
      pk_aut = EF_PK_AUT;
@@ -225,7 +236,7 @@ index 4eb7a58..5e56124 100644
      has_pw1 = has_pw2 = has_pw3 = false;
      algo_dec = EF_ALGO_PRIV2;
      algo_aut = EF_ALGO_PRIV3;
-@@ -1959,6 +1986,13 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
+@@ -1959,6 +1997,13 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
  #define INS_TERMINATE_DF    0xE6
  #define INS_VERSION         0xF1
  #define INS_VAULT           0xF2
@@ -239,7 +250,7 @@ index 4eb7a58..5e56124 100644
  
  static const cmd_t cmds[] = {
      { INS_GET_DATA, cmd_get_data },
-@@ -1980,6 +2013,13 @@ static const cmd_t cmds[] = {
+@@ -1980,6 +2025,13 @@ static const cmd_t cmds[] = {
      { INS_GET_NEXT_DATA, cmd_get_next_data },
      { INS_GET_BULK_DATA, cmd_get_bulk_data },
      { INS_VAULT, cmd_openpgp_vault },

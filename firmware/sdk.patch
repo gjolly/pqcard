@@ -68,7 +68,7 @@ index 6bf1e29..2caf9d7 100644
  )
  
 diff --git a/config/esp32/partitions.csv b/config/esp32/partitions.csv
-index 9e3cf3a..37d4a5a 100644
+index 3becf08..43c99e4 100755
 --- a/config/esp32/partitions.csv
 +++ b/config/esp32/partitions.csv
 @@ -3,5 +3,7 @@
@@ -82,7 +82,7 @@ index 9e3cf3a..37d4a5a 100644
 +part0,    0x40, 0x1,     0x200000, 1M
 +ota_1,    app,  ota_1,   0x300000, 1M
 diff --git a/config/esp32/sdkconfig.defaults b/config/esp32/sdkconfig.defaults
-index d1d7c47..9cf22f2 100644
+index 3d002fb..8df9e17 100755
 --- a/config/esp32/sdkconfig.defaults
 +++ b/config/esp32/sdkconfig.defaults
 @@ -7,6 +7,8 @@ CONFIG_TINYUSB_TASK_STACK_SIZE=16384
@@ -130,17 +130,170 @@ index a49016b..2523a4c 100644
  #define multicore_reset_core1() do { if (hcore1) { eTaskState e = eTaskGetState(hcore1); if (e <= eSuspended) { vTaskDelete(hcore1); }} }while(0)
  #define sleep_ms(a) vTaskDelay(a / portTICK_PERIOD_MS)
  static inline uint32_t board_millis(void) {
+diff --git a/src/led/led.c b/src/led/led.c
+index 145cafb..42b8e3d 100644
+--- a/src/led/led.c
++++ b/src/led/led.c
+@@ -58,6 +58,7 @@ void led_blinking_task(void) {
+     static uint32_t start_ms = 0;
+     static uint32_t stop_ms = 0;
+     static uint32_t last_led_update_ms = 0;
++    static uint32_t prev_led_mode = UINT32_MAX;
+     static uint8_t led_state = false;
+     static bool blink_active = false;
+     static bool blink_on = false;
+@@ -68,6 +69,10 @@ void led_blinking_task(void) {
+     static uint32_t blink_deadline_ms = 0;
+ 
+     uint32_t now = board_millis();
++    if (led_mode == MODE_BUTTON) {
++        blink_pending = false;
++        blink_active = false;
++    }
+     if (blink_pending) {
+         blink_pending = false;
+         blink_active = true;
+@@ -100,39 +105,51 @@ void led_blinking_task(void) {
+             return;
+         }
+     }
+-    uint8_t state = led_state;
+-#ifdef PICO_DEFAULT_LED_PIN_INVERTED
+-    state = !state;
+-#endif
+     uint32_t led_brightness = (led_mode & LED_BTNESS_MASK) >> LED_BTNESS_SHIFT;
+     uint32_t led_color = (led_mode & LED_COLOR_MASK) >> LED_COLOR_SHIFT;
+     uint32_t led_off = (led_mode & LED_OFF_MASK) >> LED_OFF_SHIFT;
+     uint32_t led_on = (led_mode & LED_ON_MASK) >> LED_ON_SHIFT;
+ 
++    bool mode_changed = (led_mode != prev_led_mode);
++    if (mode_changed) {
++        prev_led_mode = led_mode;
++        led_state = false;
++        start_ms = now;
++        stop_ms = now + led_off;
++    }
++
++    uint8_t state = led_state;
++#ifdef PICO_DEFAULT_LED_PIN_INVERTED
++    state = !state;
++#endif
++
+     float progress = 0;
+ 
+-    if (stop_ms > start_ms) {
+-        progress = (float)(now - start_ms) / (stop_ms - start_ms);
++    if (led_color == LED_COLOR_OFF || led_brightness == 0 || led_on == 0) {
++        progress = 0.0f;
+     }
+-
+-    if (!state) {
+-        progress = 1. - progress;
++    else if (led_off == 0 || (phy_data.opts & PHY_OPT_LED_STEADY)) {
++        progress = 1.0f;
+     }
+-    if (phy_data.opts & PHY_OPT_LED_STEADY) {
+-        progress = 1;
++    else {
++        if (stop_ms > start_ms) {
++            progress = (float)(now - start_ms) / (stop_ms - start_ms);
++        }
++        if (!state) {
++            progress = 1.0f - progress;
++        }
++        if (now >= stop_ms) {
++            start_ms = now;
++            led_state ^= 1; // toggle
++            stop_ms = start_ms + (led_state ? led_on : led_off);
++        }
+     }
+ 
+     // limit the frequency of LED status updates
+-    if (now - last_led_update_ms > 2) {
++    if (mode_changed || now - last_led_update_ms > 2) {
+         led_driver->set_color(led_color, led_brightness, progress);
+         last_led_update_ms = now;
+     }
+-
+-    if (now >= stop_ms){
+-        start_ms = stop_ms;
+-        led_state ^= 1; // toggle
+-        stop_ms = start_ms + (led_state ? led_on : led_off);
+-    }
+ #endif
+ }
+ 
+@@ -190,8 +207,13 @@ void led_init(void) {
+     #else
+         #define NEOPIXEL_PIN GPIO_NUM_27
+     #endif
+-    led_driver = &led_driver_neopixel;
+-    phy_data.led_driver = phy_data.led_driver_present ? phy_data.led_driver : PHY_LED_DRIVER_NEOPIXEL;
++    #if defined(ENABLE_PQCARD) && defined(CONFIG_IDF_TARGET_ESP32S2)
++        led_driver = &led_driver_pico;
++        phy_data.led_driver = phy_data.led_driver_present ? phy_data.led_driver : PHY_LED_DRIVER_PICO;
++    #else
++        led_driver = &led_driver_neopixel;
++        phy_data.led_driver = phy_data.led_driver_present ? phy_data.led_driver : PHY_LED_DRIVER_NEOPIXEL;
++    #endif
+     phy_data.led_gpio = phy_data.led_gpio_present ? phy_data.led_gpio : NEOPIXEL_PIN;
+ #elif defined(PICO_DEFAULT_LED_PIN)
+     led_driver = &led_driver_pico;
+diff --git a/src/led/led.h b/src/led/led.h
+index 220ebd5..723343f 100644
+--- a/src/led/led.h
++++ b/src/led/led.h
+@@ -51,11 +51,19 @@ enum {
+ #define LED_ON_NO_BLINK     ((1000 << LED_ON_SHIFT) | (0 << LED_OFF_SHIFT))
+ 
+ enum  {
++#if defined(ENABLE_PQCARD) && defined(CONFIG_IDF_TARGET_ESP32S2)
++    MODE_NOT_MOUNTED = (LED_COLOR_RED << LED_COLOR_SHIFT) | (0 << LED_ON_SHIFT) | (500 << LED_OFF_SHIFT),
++    MODE_MOUNTED     = (LED_COLOR_GREEN << LED_COLOR_SHIFT) | (0 << LED_ON_SHIFT) | (1000 << LED_OFF_SHIFT),
++    MODE_SUSPENDED   = (LED_COLOR_BLUE << LED_COLOR_SHIFT) | (0 << LED_ON_SHIFT) | (2000 << LED_OFF_SHIFT),
++    MODE_PROCESSING  = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_GREEN << LED_COLOR_SHIFT) | (50 << LED_ON_SHIFT) | (50 << LED_OFF_SHIFT),
++    MODE_BUTTON      = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_YELLOW << LED_COLOR_SHIFT) | (100 << LED_ON_SHIFT) | (100 << LED_OFF_SHIFT),
++#else
+     MODE_NOT_MOUNTED = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_RED << LED_COLOR_SHIFT) | (500 << LED_ON_SHIFT) | (500 << LED_OFF_SHIFT),
+     MODE_MOUNTED     = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_GREEN << LED_COLOR_SHIFT) | (500 << LED_ON_SHIFT) | (500 << LED_OFF_SHIFT),
+     MODE_SUSPENDED   = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_BLUE << LED_COLOR_SHIFT) | (1000 << LED_ON_SHIFT) | (2000 << LED_OFF_SHIFT),
+     MODE_PROCESSING  = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_GREEN << LED_COLOR_SHIFT) | (50 << LED_ON_SHIFT) | (50 << LED_OFF_SHIFT),
+     MODE_BUTTON      = (MAX_BTNESS << LED_BTNESS_SHIFT) | (LED_COLOR_YELLOW << LED_COLOR_SHIFT) | (1000 << LED_ON_SHIFT) | (100 << LED_OFF_SHIFT),
++#endif
+ 
+     MODE_ALWAYS_ON   = UINT32_MAX,
+     MODE_ALWAYS_OFF  = 0
+diff --git a/src/led/led_pico.c b/src/led/led_pico.c
+index a98327d..b1622c3 100644
+--- a/src/led/led_pico.c
++++ b/src/led/led_pico.c
+@@ -45,9 +45,11 @@ static void led_driver_init_pico(void) {
+ }
+ 
+ static void led_driver_color_pico(uint8_t color, uint32_t led_brightness, float progress) {
+-    (void)color;
+-    (void)led_brightness;
+-    gpio_put(gpio, progress >= 0.5);
++    if (color == LED_COLOR_OFF || led_brightness == 0) {
++        gpio_put(gpio, 0);
++        return;
++    }
++    gpio_put(gpio, progress >= 0.5f);
+ }
+ 
+ led_driver_t led_driver_pico = {
 diff --git a/src/main.c b/src/main.c
-index c453eb4..b5802bc 100644
+index 7a910ac..4214bcd 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -222,6 +222,11 @@ int app_main(void) {
+@@ -222,6 +222,12 @@ int main(void) {
      picokey_init();
  #endif
  
 +#if defined(ENABLE_PQCARD) && defined(ESP_PLATFORM)
 +    extern void pqc_update_self_test_and_confirm(void);
 +    pqc_update_self_test_and_confirm();
++    led_blink_n_times(2, LED_COLOR_GREEN, 100, 100);
 +#endif
 +
  #ifdef ESP_PLATFORM

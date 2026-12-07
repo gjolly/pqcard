@@ -125,9 +125,23 @@ EOF
     openssh
     coreutils
   ];
+  qemuPkgConfigDeps = with pkgs; [
+    glib.dev
+    pixman
+    zlib.dev
+    zstd.dev
+    libslirp
+    libaio
+    ncurses.dev
+    bzip2.dev
+    libgcrypt.dev
+    libcap_ng.dev
+    spice-protocol
+  ];
 in
 {
   inherit qemuBuildDeps vmInitrd vmTools;
+  qemuPkgConfigPath = "${pkgs.lib.makeSearchPath "lib/pkgconfig" qemuPkgConfigDeps}:${pkgs.lib.makeSearchPath "share/pkgconfig" qemuPkgConfigDeps}";
   vmKernel = "${kernel}/bzImage";
   vmQemuX86 = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";
   vmPathExtra = "${pqcardPkg}/bin:${pkgs.linuxPackages.usbip}/bin:${pkgs.pcsclite}/bin:${pkgs.esptool}/bin:${pkgs.usbutils}/bin:${pkgs.openssh}/bin:${pkgs.bash}/bin:${pkgs.coreutils}/bin:${pkgs.python3}/bin";

@@ -39,6 +39,7 @@ nix run .#qemu-ci -- rom-usb   # Linux KVM USB/IP ROM 303a:0002 enumeration, esp
 nix run .#qemu-ci -- normal    # Full CCID 2e8a:10ff + pqcard-agent + BOOT signing + 0x6600
 nix run .#qemu-ci -- flash     # ROM USB esptool write-flash + return to CCID + key persistence
 nix run .#qemu-ci -- ota       # Full 8-step CCID A/B dual-signature OTA + power-loss + rollback matrix
+nix run .#qemu-ci -- efuse     # Phase 1 HMAC eFuse lockdown, status, persistence & soft-reset matrix
 ```
 
 Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
@@ -69,3 +70,4 @@ Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
 | Unmodified `pqcard-agent --list-readers`, CCID APDU exchange, `ssh-mldsa44-ed25519` keygen, BOOT-approved signing + verify, and `0x6600` timeout | `nix run .#qemu-ci -- normal` | **PASS** |
 | ROM USB `esptool write-flash @flash_args`, return to CCID `2e8a:10ff`, slot-0 key persistence, and post-flash BOOT-approved signing | `nix run .#qemu-ci -- flash` | **PASS** |
 | CCID A/B dual-signature OTA matrix: key provisioning, wrong ML-DSA rejection before slot erase, altered/corrupt image rejection, mid-write power loss, `0.4.0 -> 0.4.1` slot switch (589 KB in 13.9 s), and crash-on-boot rollback | `nix run .#qemu-ci -- ota` | **PASS** |
+| Phase 1 HMAC eFuse lockdown matrix: unprovisioned lockdown boot rejection (`ESP_ERR_INVALID_STATE`), `pqcard lockdown --plan/--confirm` (burning `BLOCK_KEY3` `HMAC_UP` + `BLOCK_KEY1/2` FE key, `CRYPT_CNT=0`, wiping `part0`, flashing `PQCARD_LOCKDOWN=1`), `pqcard status` security state, `keygen`/`import`/`pin change`/BOOT-approved sign/reboot persistence, and PW3 `pqcard reset` preserving PINs & ML-DSA-87 update key | `nix run .#qemu-ci -- efuse` | **PASS** |

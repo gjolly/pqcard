@@ -5,12 +5,14 @@
 # Targets:
 #   default   Build/verify pinned QEMU + PQCARD 4MB flash, run all verified tests
 #             (boot, rom-usb, normal CCID + signing, ROM USB flash + persistence,
-#             and CCID A/B dual-signature OTA + power-loss + rollback matrix)
+#             CCID A/B dual-signature OTA + power-loss + rollback matrix, and
+#             Phase 1 HMAC eFuse lockdown + status + soft-reset matrix)
 #   boot      Run PQCARD UART0 boot & BOOT-button acceptance only
 #   rom-usb   Run Linux KVM USB/IP ROM enumeration, esptool transfer & reconnect
 #   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval + 0x6600
 #   flash     Run ROM USB esptool write-flash + return to CCID + key persistence
 #   ota       Run full 8-step CCID A/B dual-signature OTA + power-loss + rollback matrix
+#   efuse     Run Phase 1 HMAC eFuse lockdown, status, persistence & soft-reset matrix
 #
 # Environment overrides:
 #   QEMU_SRC        Local git checkout of ESP32-S2 QEMU (verified against nix/qemu-pin.json)
@@ -127,6 +129,23 @@ run_ota_matrix() {
         --qemu-build "$QEMU_BUILD"
 }
 
+run_efuse_matrix() {
+    local lockdown_build="$WORK/fw-lockdown"
+    echo "==> Building PQCARD_LOCKDOWN=1 (OPENPGP_HMAC_KEY_ID=3) firmware"
+    if [[ ! -f "$lockdown_build/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 \
+            BUILD_DIR="$lockdown_build" bash "$ROOT/firmware/build.sh"
+    fi
+    local lockdown_flash="$WORK/pqcard-lockdown-4mb.bin"
+    (cd "$lockdown_build" && esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$lockdown_flash" @flash_args)
+    python3 "$ROOT/tools/qemu/test_pqcard_efuse.py" \
+        "$WORK/run-efuse-$RUN_ID" \
+        --soft-flash "$FLASH_IMG" \
+        --lockdown-flash "$lockdown_flash" \
+        --lockdown-build-dir "$lockdown_build" \
+        --qemu-build "$QEMU_BUILD"
+}
+
 case "$TARGET" in
     boot)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
@@ -155,6 +174,9 @@ case "$TARGET" in
     ota)
         run_ota_matrix
         ;;
+    efuse)
+        run_efuse_matrix
+        ;;
     default|all)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
             "$WORK/run-boot-$RUN_ID" \
@@ -173,9 +195,10 @@ case "$TARGET" in
             --flash "$FLASH_IMG" \
             --qemu-build "$QEMU_BUILD"
         run_ota_matrix
+        run_efuse_matrix
         ;;
     *)
-        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash, ota)" >&2
+        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash, ota, efuse)" >&2
         exit 2
         ;;
 esac

@@ -8,7 +8,7 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
 4. Changing default PINs, provisioning the on-device ML-DSA-87 update key, and creating SSH keys.
 5. Applying future firmware updates over USB CCID (A/B OTA) — with no ROM download mode or UART required.
 
-> **Note on eFuses:** Following this guide burns **zero eFuses**. Your device remains recoverable over USB ROM download mode until you explicitly opt into hardware Secure Boot / eFuse lockdown (see [SECURITY-PLAN.md](SECURITY-PLAN.md)).
+> **Note on eFuses:** Following sections 1–6 burns **zero eFuses**. Your device remains recoverable over USB ROM download mode until you explicitly opt into Phase 1 HMAC eFuse lockdown (`pqcard lockdown --plan/--confirm`, see [EFUSE-VALIDATION.md](EFUSE-VALIDATION.md)) or Phase 2 hardware Secure Boot (see [SECURITY-PLAN.md](SECURITY-PLAN.md)). Phase 1 binds `part0` storage to a read-protected `HMAC_UP` eFuse (`BLOCK_KEY3`) so a flash dump alone cannot be brute-forced offline, but **Phase 1 is NOT protection against attacker-controlled firmware / code execution** until Secure Boot is enabled. Also note that `HMAC_UP` is generated on-chip and never backed up; losing the chip destroys on-card keys, and losing your `.tar.age` `KeyBundle` prevents signing future updates.
 
 ## Contents
 

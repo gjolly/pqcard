@@ -78,12 +78,14 @@ Replace `1` with any free slot, or omit `--slot` to use the first free one.
 
 | Command | Purpose |
 | --- | --- |
-| `pqcard status` | firmware version, slot count, PIN retries |
+| `pqcard status` | firmware version, slot count, PIN retries, and on-chip eFuse security state (HMAC/FE/CRYPT_CNT/SB/SDM/JTAG) |
 | `pqcard list` | occupied slots, algorithms, fingerprints, comments |
 | `pqcard keygen [--slot N] --alg <ssh-algorithm> [--comment TEXT]` | generate a key on the card |
 | `pqcard import [--slot N] [--yes] <private-key-file>` | import an existing key |
 | `pqcard pubkey --slot N` | print the SSH public key |
-| `pqcard delete --slot N [--yes]` | erase a slot; the only card erase operation |
+| `pqcard delete --slot N [--yes]` | erase a single SSH key slot |
+| `pqcard reset [--yes]` (or `pqcard delete --all [--yes]`) | PW3-authenticated soft reset: delete all occupied SSH key slots (`0..7`), preserving PINs, retry counters, and the ML-DSA-87 update key (`0x1028`) |
+| `pqcard lockdown --keys <bundle> --port <tty> --plan\|--confirm` | inspect or execute Phase 1 eFuse provisioning (`BLOCK_KEY3` `HMAC_UP` + reserved `BLOCK_KEY1/2` FE key, `CRYPT_CNT=0`, `part0` wipe, lockdown flash) |
 | `pqcard pin change [--pin pw1\|pw3]` | change the admin (PW3) or signing (PW1) PIN |
 | `pqcard env` | print the `SSH_AUTH_SOCK` export line |
 | `pqcard agent [--reader NAME] [--pin-timeout SECONDS]` | run the agent in the foreground |

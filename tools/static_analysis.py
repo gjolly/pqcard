@@ -90,6 +90,8 @@ CLANG_TIDY_STRIP_FLAGS = {
 SOURCE_MAP = {
     "pico-openpgp/src/openpgp/pqc_sign.c": "pqc_sign.c",
     "pico-openpgp/src/openpgp/pqc_sign.h": "pqc_sign.h",
+    "pico-openpgp/src/openpgp/pqc_update.c": "pqc_update.c",
+    "pico-openpgp/src/openpgp/pqc_update.h": "pqc_update.h",
     "pico-openpgp/src/openpgp/composite_sign.c": "composite_sign.c",
     "pico-openpgp/src/openpgp/composite_sign.h": "composite_sign.h",
     "pico-openpgp/src/openpgp/openpgp.c": "firmware/pico-openpgp.patch::src/openpgp/openpgp.c",
@@ -107,6 +109,7 @@ SOURCE_MAP = {
 
 REQUIRED_SOURCES = [
     "pico-openpgp/src/openpgp/pqc_sign.c",
+    "pico-openpgp/src/openpgp/pqc_update.c",
     "pico-openpgp/src/openpgp/openpgp.c",
     "pico-openpgp/src/openpgp/files.c",
     "pico-openpgp/src/openpgp/key_container.c",

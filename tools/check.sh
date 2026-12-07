@@ -58,7 +58,7 @@ run_python() {
 run_format() {
     echo "==> C: clang-format"
     clang-format --dry-run --Werror \
-        pqc_sign.c pqc_sign.h firmware/cbmc/pqc_bounds_harness.c
+        pqc_sign.c pqc_sign.h pqc_update.c pqc_update.h firmware/cbmc/pqc_bounds_harness.c
 }
 
 run_cbmc() {

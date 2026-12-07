@@ -11,12 +11,15 @@ index 313b15a..f721dc8 100644
      include($ENV{IDF_PATH}/tools/cmake/project.cmake)
  else()
      if(NOT ENABLE_EMULATION)
-@@ -52,6 +54,12 @@ set(USB_ITF_WCID 1)
+@@ -52,6 +54,15 @@ set(USB_ITF_WCID 1)
  set(ENABLE_LIBCVC 1)
  include(pico-keys-sdk/picokeys_sdk_import.cmake)
  SET_BUILD_NUMBER("${CMAKE_CURRENT_LIST_DIR}")
 +if(ENABLE_PQCARD)
 +    add_compile_definitions(ENABLE_PQCARD=1 USB_BUFFER_SIZE=5120u)
++    if(PQCARD_TEST_CRASH_ON_BOOT)
++        add_compile_definitions(PQCARD_TEST_CRASH_ON_BOOT=1)
++    endif()
 +    if(NOT IDF_TARGET STREQUAL "esp32s2" AND NOT "$ENV{IDF_TARGET}" STREQUAL "esp32s2")
 +        message(FATAL_ERROR "The PQCARD firmware is configured for IDF_TARGET=esp32s2")
 +    endif()
@@ -29,12 +32,12 @@ index 595f7ca..211120b 100644
 --- a/src/openpgp/CMakeLists.txt
 +++ b/src/openpgp/CMakeLists.txt
 @@ -1,5 +1,6 @@
-+list(APPEND SOURCES pqc_sign.c)
++list(APPEND SOURCES pqc_sign.c pqc_update.c)
  idf_component_register(
      SRCS ${SOURCES}
      INCLUDE_DIRS . ../piv
 -    REQUIRES mbedtls efuse pico-keys-sdk
-+    REQUIRES mbedtls efuse pico-keys-sdk mldsa44 mldsa65 mldsa87 esp_hw_support
++    REQUIRES mbedtls efuse pico-keys-sdk mldsa44 mldsa65 mldsa87 esp_hw_support app_update
  )
 diff --git a/src/openpgp/files.c b/src/openpgp/files.c
 index 38bff2c..1bdcf20 100644
@@ -51,7 +54,7 @@ index 38bff2c..1bdcf20 100644
  extern const uint8_t openpgp_aid[];
  extern const uint8_t openpgp_aid_full[];
  
-@@ -498,6 +502,35 @@ file_entry_t file_entries[] = {
+@@ -498,6 +502,38 @@ file_entry_t file_entries[] = {
      /* 141 */ { .fid = EF_VAULT_KEY, .parent = 0, .name = NULL,
                 .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
                 .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
@@ -81,6 +84,9 @@ index 38bff2c..1bdcf20 100644
 +      .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
 +      .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
 +    { .fid = 0x1027, .parent = 0, .name = NULL,
++      .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
++      .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
++    { .fid = 0x1028, .parent = 0, .name = NULL,
 +      .type = FILE_TYPE_INTERNAL_EF | FILE_DATA_FLASH, .data = NULL,
 +      .ef_structure = FILE_EF_TRANSPARENT, .acl = ACL_NONE },
 +#endif
@@ -130,12 +136,13 @@ diff --git a/src/openpgp/openpgp.c b/src/openpgp/openpgp.c
 index 4eb7a58..5e56124 100644
 --- a/src/openpgp/openpgp.c
 +++ b/src/openpgp/openpgp.c
-@@ -22,6 +22,9 @@
+@@ -22,6 +22,10 @@
  #endif
  #include "openpgp.h"
  #include "key_container.h"
 +#ifdef ENABLE_PQCARD
 +#include "pqc_sign.h"
++#include "pqc_update.h"
 +#endif
  #include "serial.h"
  #include "version.h"
@@ -199,6 +206,25 @@ index 4eb7a58..5e56124 100644
      if ((ef = file_search_by_fid(EF_KDF, NULL, SPECIFY_ANY))) {
          if (!ef->data) {
              printf("KDF is empty. Initializing to default\r\n");
+@@ -1249,12 +1277,18 @@ void init_openpgp(void) {
+     algo_aut = EF_ALGO_PRIV3;
+     pk_dec = EF_PK_DEC;
+     pk_aut = EF_PK_AUT;
++#ifdef ENABLE_PQCARD
++    pqc_update_reset_session();
++#endif
+     scan_files_openpgp();
+     //cmd_select();
+ }
+ 
+ static int openpgp_unload(void) {
+     isUserAuthenticated = false;
++#ifdef ENABLE_PQCARD
++    pqc_update_reset_session();
++#endif
+     has_pw1 = has_pw2 = has_pw3 = false;
+     algo_dec = EF_ALGO_PRIV2;
+     algo_aut = EF_ALGO_PRIV3;
 @@ -1959,6 +1986,12 @@ int ecdsa_sign(mbedtls_ecp_keypair *ctx, const uint8_t *data, size_t data_len, u
  #define INS_TERMINATE_DF    0xE6
  #define INS_VERSION         0xF1

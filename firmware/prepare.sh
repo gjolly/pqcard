@@ -40,7 +40,7 @@ apply_patch() {
 apply_patch "$source_tree/pico-keys-sdk" "$root/firmware/sdk.patch"
 apply_patch "$source_tree/pico-keys-sdk" "$root/firmware/sdk-efuse.patch"
 apply_patch "$source_tree" "$root/firmware/pico-openpgp.patch"
-for file in pqc_sign.c pqc_sign.h composite_sign.c composite_sign.h; do
+for file in pqc_sign.c pqc_sign.h pqc_update.c pqc_update.h composite_sign.c composite_sign.h; do
     [[ -e "$root/$file" ]] || continue
     dest="$source_tree/src/openpgp/$file"
     if [[ -e "$dest" ]] && ! cmp -s "$root/$file" "$dest"; then

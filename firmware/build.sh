@@ -35,8 +35,15 @@ fi
 source "$idf/export.sh"
 
 cd "$root/pico-openpgp"
+extra_cmake_args=()
+if [[ -n "${PQCARD_TEST_CRASH_ON_BOOT:-}" ]]; then
+    extra_cmake_args+=(-DPQCARD_TEST_CRASH_ON_BOOT="${PQCARD_TEST_CRASH_ON_BOOT}")
+fi
+if [[ -n "${PQCARD_APP_VERSION:-}" ]]; then
+    extra_cmake_args+=(-DPROJECT_VER="${PQCARD_APP_VERSION}")
+fi
 idf.py -B "$build_dir" -DSDKCONFIG="$build_dir/sdkconfig" -DIDF_TARGET=esp32s2 \
-    -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" build
+    -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" "${extra_cmake_args[@]}" build
 
 # Build-time size checks (ADR-001): reserve 4096 bytes for the RSA-3072
 # Secure Boot v2 signature block on both bootloader and app images.

@@ -147,6 +147,8 @@
               export PATH="${tools.pythonEnv}/bin:$PATH"
               export LD_LIBRARY_PATH="${tools.libraryPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               export PKG_CONFIG_PATH="${qemuVm.qemuPkgConfigPath}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+              export NIX_CFLAGS_COMPILE="${qemuVm.qemuCflags} ''${NIX_CFLAGS_COMPILE:-}"
+              export NIX_LDFLAGS="${qemuVm.qemuLdflags} ''${NIX_LDFLAGS:-}"
               export VM_KERNEL="${qemuVm.vmKernel}"
               export VM_INITRD="${qemuVm.vmInitrd}"
               export VM_QEMU_X86="${qemuVm.vmQemuX86}"

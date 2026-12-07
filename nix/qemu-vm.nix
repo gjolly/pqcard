@@ -138,9 +138,11 @@ EOF
     libcap_ng.dev
     spice-protocol
   ];
+  qemuCflags = pkgs.lib.concatMapStringsSep " " (p: "-isystem ${pkgs.lib.getDev p}/include") qemuPkgConfigDeps;
+  qemuLdflags = pkgs.lib.concatMapStringsSep " " (p: "-L${pkgs.lib.getLib p}/lib") qemuPkgConfigDeps;
 in
 {
-  inherit qemuBuildDeps vmInitrd vmTools;
+  inherit qemuBuildDeps qemuCflags qemuLdflags vmInitrd vmTools;
   qemuPkgConfigPath = "${pkgs.lib.makeSearchPath "lib/pkgconfig" qemuPkgConfigDeps}:${pkgs.lib.makeSearchPath "share/pkgconfig" qemuPkgConfigDeps}";
   vmKernel = "${kernel}/bzImage";
   vmQemuX86 = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";

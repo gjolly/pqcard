@@ -80,6 +80,13 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 - The standalone `ecdsa-sha2-nistp521` key type is classical-only and is not post-quantum. It exists so users can keep a hardware-backed key while server and distro support for composite ML-DSA catches up.
 - This firmware has not been audited for production use.
 
+## Limitations
+
+- **Non-exportability is enforced by firmware, not hardware isolation.** The ESP32-S2 is a general-purpose MCU, not a dedicated secure element with isolated hardware key slots for ML-DSA, EdDSA, or ECDSA. Private keys are encrypted in flash with a symmetric key derived from the chip's read-protected `HMAC_UP` eFuse and the PIN-wrapped DEK, and the CPU decrypts them into RAM when signing.
+- **Whoever holds the firmware signing keys can extract card keys.** Under the BYOK Secure Boot model, anyone with access to the device's RSA-3072 Secure Boot key (and an update path, such as UART0 or CCID OTA with the ML-DSA-87 update key and PW3) can sign and flash a modified firmware that returns the decrypted private keys when the PIN is entered—or dumps the eFuse-derived storage root (`_otp_key_1`) to brute-force the PIN offline without retry limits. Treat your key bundle (`.tar.age`) with the same care as your private keys. The only way to prevent even the owner from doing this is to destroy the Secure Boot signing key after lockdown, which permanently prevents future firmware updates.
+- **No physical tamper or side-channel hardening.** Unlike a certified smartcard secure element, an ESP32-S2 does not provide active tamper meshes or hardware countermeasures against physical side-channel or fault-injection attacks.
+- **Flash encryption is currently off.** Even after Phase 1/2 lockdown, flash encryption is deferred (see [docs/SECURITY-PLAN.md](docs/SECURITY-PLAN.md)), so unencrypted metadata such as public keys, PIN verifiers, and retry counters remain readable and replayable with direct physical flash access.
+
 ## Repository layout
 
 | Path | Purpose |

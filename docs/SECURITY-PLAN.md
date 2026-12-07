@@ -80,6 +80,12 @@ Non-claim:
 - Secure boot is not confidentiality. Without flash encryption, metadata, public
   records, PIN verifiers, and retry counters remain readable.
 - Secure boot does not prevent data-partition replay or physical flash access.
+- Non-exportability is enforced by signed firmware, not by an isolated hardware
+  key vault. Anyone who holds the owner's RSA-3072 Secure Boot signing key (and
+  an update path) can sign and flash modified firmware to extract private keys
+  with the PIN, or dump `_otp_key_1` to brute-force the PIN offline. Preventing
+  even the owner from doing this requires destroying the Secure Boot signing key
+  after lockdown, permanently freezing the firmware.
 - Secure boot disables the ROM USB stack on ESP32-S2. Firmware updates after
   lockdown require UART0 unless an application-level USB update path is added.
 

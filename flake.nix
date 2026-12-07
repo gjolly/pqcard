@@ -31,6 +31,7 @@
             cmake
             cbmc
             curl
+            esptool
             findutils
             flex
             bison

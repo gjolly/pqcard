@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TextIO, cast
 
-from . import __version__, keyfile, keys
+from . import __version__, keyfile, keys, update
 from . import encoding as pqc
 from .transport import (
     CardConnection,
@@ -121,6 +121,36 @@ class KeysUnpackArgs(Protocol):
     out: Path
     identity: Path | None
     force: bool
+
+
+class UpdateArgs(Protocol):
+    keys_path: Path
+    identity: Path | None
+    firmware: Path
+    version: str | None
+    security_version: int
+    no_rsa_sign: bool
+    timeout: float
+    reconnect_timeout: float
+    reader: str | None
+
+
+class UpdateKeyBaseArgs(Protocol):
+    update_key_command: str
+
+
+class UpdateKeyProvisionArgs(Protocol):
+    update_key_command: str
+    keys_path: Path
+    identity: Path | None
+
+
+class UpdateKeyRotateArgs(Protocol):
+    update_key_command: str
+    old_keys: Path
+    old_identity: Path | None
+    new_keys: Path
+    new_identity: Path | None
 
 
 class MainArgs(Protocol):
@@ -613,7 +643,144 @@ def build_parser() -> argparse.ArgumentParser:
     keys_unpack.add_argument("--force", action="store_true")
     keys_unpack.add_argument("archive", type=Path, help="encrypted .tar.age archive")
 
+    upd = commands.add_parser(
+        "update",
+        help="sign, verify, stream a firmware update over CCID, reboot, and verify",
+    )
+    upd.add_argument(
+        "--keys",
+        dest="keys_path",
+        type=Path,
+        required=True,
+        help="key bundle directory or .tar.age archive",
+    )
+    upd.add_argument("--identity", type=Path, help="age identity file for .tar.age")
+    upd.add_argument("--version", help="override expected app version string")
+    upd.add_argument(
+        "--security-version",
+        type=int,
+        default=1,
+        help="software security version recorded in the manifest (default: 1)",
+    )
+    upd.add_argument(
+        "--no-rsa-sign",
+        action="store_true",
+        help="send image as-is without running espsecure RSA-3072 signing",
+    )
+    upd.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="transfer timeout in seconds (default: 120)",
+    )
+    upd.add_argument(
+        "--reconnect-timeout",
+        type=float,
+        default=30.0,
+        help="post-reboot CCID reconnect timeout in seconds (default: 30)",
+    )
+    upd.add_argument("firmware", type=Path, help="firmware .bin image")
+    upd.set_defaults(func=command_update)
+
+    ukey = commands.add_parser(
+        "update-key", help="inspect, provision, or rotate the ML-DSA-87 OTA update key"
+    )
+    ukey_sub = ukey.add_subparsers(dest="update_key_command", required=True)
+    ukey_status = ukey_sub.add_parser("status", help="print OTA slot and update key")
+    ukey_status.set_defaults(func=command_update_key)
+
+    ukey_prov = ukey_sub.add_parser(
+        "provision", help="provision the initial ML-DSA-87 update public key"
+    )
+    ukey_prov.add_argument("--keys", dest="keys_path", type=Path, required=True)
+    ukey_prov.add_argument("--identity", type=Path)
+    ukey_prov.set_defaults(func=command_update_key)
+
+    ukey_rot = ukey_sub.add_parser(
+        "rotate", help="rotate the ML-DSA-87 update public key (signed by current key)"
+    )
+    ukey_rot.add_argument("--old-keys", type=Path, required=True)
+    ukey_rot.add_argument("--old-identity", type=Path)
+    ukey_rot.add_argument("--new-keys", type=Path, required=True)
+    ukey_rot.add_argument("--new-identity", type=Path)
+    ukey_rot.set_defaults(func=command_update_key)
+
     return parser
+
+
+def command_update(connection: CardConnection, raw_args: object) -> None:
+    args = cast("UpdateArgs", raw_args)
+    with keys.open_key_bundle(args.keys_path, identity=args.identity) as bundle:
+        signed_image, manifest, manifest_sig, resolved_version, _ = (
+            update.prepare_dual_signed_image(
+                args.firmware,
+                bundle,
+                rsa_sign=not args.no_rsa_sign,
+                app_version=args.version,
+                security_version=args.security_version,
+            )
+        )
+    result = update.perform_ccid_update(
+        connection,
+        signed_image=signed_image,
+        manifest=manifest,
+        manifest_sig=manifest_sig,
+        expected_version=resolved_version,
+        verify_pw3_fn=lambda conn: verify_pin(conn, PW3),
+        reader_name=args.reader,
+        transfer_timeout=args.timeout,
+        reconnect_timeout=args.reconnect_timeout,
+    )
+    print(
+        f"Updated slot {result.old_slot} -> {result.new_slot} "
+        f"({result.old_version} -> {result.new_version}, "
+        f"boot={result.boot_state}, {result.image_size} bytes "
+        f"in {result.duration_seconds:.1f}s)"
+    )
+
+
+def command_update_key(connection: CardConnection, raw_args: object) -> None:
+    sub = cast("UpdateKeyBaseArgs", raw_args).update_key_command
+    if sub == "status":
+        ota = update.get_ota_status(connection)
+        key_info = update.get_update_key_info(connection)
+        print(
+            f"slot={ota.running_slot} boot={ota.boot_state_name} "
+            f"session={ota.session_state_name} version={ota.app_version} "
+            f"security_version={ota.running_security_version}"
+        )
+        if key_info.provisioned:
+            print(
+                f"update_key=ML-DSA-{key_info.level} "
+                f"sha256={key_info.public_key_sha256}"
+            )
+        else:
+            print("update_key=unprovisioned")
+        return
+    if sub == "provision":
+        prov_args = cast("UpdateKeyProvisionArgs", raw_args)
+        with keys.open_key_bundle(
+            prov_args.keys_path, identity=prov_args.identity
+        ) as bundle:
+            verify_pin(connection, PW3)
+            digest = update.provision_update_key(connection, bundle)
+        print(f"Provisioned ML-DSA-87 update key sha256={digest}")
+        return
+    if sub == "rotate":
+        rot_args = cast("UpdateKeyRotateArgs", raw_args)
+        with (
+            keys.open_key_bundle(
+                rot_args.old_keys, identity=rot_args.old_identity
+            ) as old_bundle,
+            keys.open_key_bundle(
+                rot_args.new_keys, identity=rot_args.new_identity
+            ) as new_bundle,
+        ):
+            verify_pin(connection, PW3)
+            digest = update.rotate_update_key(connection, old_bundle, new_bundle)
+        print(f"Rotated ML-DSA-87 update key sha256={digest}")
+        return
+    raise ValueError(f"unknown update-key subcommand: {sub!r}")
 
 
 def command_keys(raw_args: object) -> int:
@@ -692,6 +859,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with open_card(args.reader) as connection:
             args.func(connection, args)
+    except update.UpdateError as error:
+        print(error, file=sys.stderr)
+        return error.exit_code
     except (
         CardStatus,
         CardUnavailable,

@@ -62,3 +62,28 @@ Before enabling Secure Boot (`SB-05` / [#27](https://github.com/gjolly/pqcard/is
 6. Flash `0.4.2-crash` (`PQCARD_TEST_CRASH_ON_BOOT=1`) via `pqcard update` and confirm `pqcard update` exits with code `5` (`RollbackDetectedError`) while the card stays bootable on `slot=1` (`0.4.1`).
 7. Unplug USB mid-transfer during a `pqcard update`, replug, and confirm `pqcard update-key status` reports `slot=1`, `boot=confirmed`, `session=idle`.
 8. Repeat steps 4–6 after enabling Secure Boot v2 in [#27](https://github.com/gjolly/pqcard/issues/27) and before/after evaluating ROM download lockdown in [#29](https://github.com/gjolly/pqcard/issues/29) (including verifying that an ML-DSA-authorized image with an invalid RSA signature is rejected by `esp_ota_end()` before activation).
+
+## 4. Physical Hardware Validation Results (LOLIN S2 Mini, #42)
+
+- **Issue**: [#42](https://github.com/gjolly/pqcard/issues/42)
+- **Date**: 2026-12-07
+- **Hardware**: LOLIN S2 Mini (`ESP32-S2FNR2` rev `v1.0`, 4 MB embedded flash, MAC `80:65:99:4f:3d:88`, USB `iSerial=883D4F9965800000`)
+- **eFuses burned**: `0` (zero eFuses touched)
+- **Test images**: `0.4.0`, `0.4.1`, `0.4.2-crash` (`PQCARD_TEST_CRASH_ON_BOOT=1`); signed `0.4.0` / `0.4.1` app size `589,824 B` (bootloader `27,616 / 61,440 B`, app `586,560 / 1,048,576 B` with 4 KB signature headroom)
+
+| Section | Test Case | Observed Result | Status |
+| --- | --- | --- | --- |
+| 1 | Key bundle `init`/`pack`/`unpack` (`age`), `pqcard export`, initial `esptool` A/B flash (`0.4.0`), `part0` preservation | `age` pack/unpack byte-for-byte match; `esptool` flashed `0x1000`/`0x10000`/`0x18000`/`0x20000` cleanly; `pqcard status` answered (`version=1 slots=8 pw1_retries=3 pw3_retries=3`); `update-key status` reported `slot=0 boot=confirmed session=idle version=0.4.0 security_version=1 update_key=unprovisioned`; all 3 pre-existing `part0` keys (slots 0–2) matched byte-for-byte | **PASS** |
+| 2 | Disposable SSH key (`slot 3`, `hw-ota-test`) + ML-DSA-87 update key provisioning + USB unplug/replug persistence | Provisioned `ssh-mldsa44-ed25519` (`SHA256:E21gfyak9j8U9pImo9UpohHB4AMwp+oRL2lFZe5Gu0s`) in slot 3 and ML-DSA-87 key (`sha256=167f1926...`); survived physical USB unplug/replug with identical fingerprint | **PASS** |
+| 3a | Wrong ML-DSA-87 key (`keys-wrong`) | Rejected at `BEGIN`: `manifest authorization rejected by card (Card returned 6982)`, exit code `2`; `slot=0 boot=confirmed session=idle version=0.4.0` untouched | **PASS** |
+| 3b | Wrong Admin PIN (PW3) | Rejected immediately: `Card returned 63C2`, `pw3_retries=2`; `slot=1 boot=confirmed session=idle version=0.4.1` untouched | **PASS** |
+| 3c | Corrupt/tampered image (`corrupt-v2.bin`, `--no-rsa-sign`) | Rejected at `END`: `image verification rejected by card at END (Card returned 6A80)`, exit code `3`; `pw3_retries=3` restored, `slot=1 boot=confirmed session=idle version=0.4.1` untouched | **PASS** |
+| 4 | Dual-signed CCID update (`0.4.0` → `0.4.1`) + key persistence + BOOT-approved SSH sign | `Updated slot 0 -> 1 (0.4.0 -> 0.4.1, boot=confirmed, 589824 bytes in 12.2s)` (~48.3 KB/s over USB CCID); all 4 `part0` keys (slots 0–3) matched byte-for-byte; `pqcard-agent` + `ssh-keygen -Y sign` (PW1 + physical BOOT button) verified with `ssh-keygen -Y verify` | **PASS** |
+| 5 | Real USB power-loss mid-write (~2–3 s after PW3) + replug + SSH sign | Transfer aborted cleanly on physical unplug (`0x80100011`); after replug `update-key status` reported `slot=1 boot=confirmed session=idle version=0.4.1`; `ssh-keygen -Y sign` + `verify` succeeded | **PASS** |
+| 6 | Automatic OTA rollback (`0.4.2-crash`, no confirm) | Board booted `0.4.2-crash`, restarted without confirming, automatically rolled back to `slot=1` (`0.4.1`), and `pqcard update` exited with code `5` (`update rolled back: card rebooted into previous slot 1 (version='0.4.1', expected '0.4.2-crash')`); `update-key status` confirmed `slot=1 boot=confirmed session=idle version=0.4.1` | **PASS** |
+| 7 | ML-DSA-87 update key rotation (`keys-hw-test` → `keys-hw-v2`) + old-key rejection + `slot 1 -> 0` update | Rotated to `sha256=fed22708...`; old key rejected (`Card returned 6982`, exit code `2`); new key succeeded: `Updated slot 1 -> 0 (0.4.1 -> 0.4.0, boot=confirmed, 589824 bytes in 12.0s)` (~49.2 KB/s); all 4 `part0` keys (slots 0–3) matched byte-for-byte | **PASS** |
+
+### Real-Hardware Findings Fixed During Validation
+
+1. **Linux `xhci_hcd` enumeration delay during crash-reboot rollback**: On real hardware, when `0.4.2-crash` initialized TinyUSB and restarted ~100 ms later without confirming, Linux `xhci_hcd` hit two 15 s `device descriptor read/64, error -110` timeouts (~32 s total) before re-enumerating the rolled-back `0.4.1` image. The initial default `--reconnect-timeout` of `30.0 s` timed out 1 s early (exit code `6`). Bumping the default `--reconnect-timeout` to `60.0 s` in `host/src/pqcard/bringup.py` and `host/src/pqcard/update.py` fixed rollback detection on real Linux USB hosts (exit code `5` observed cleanly on rerun).
+2. **`nix develop` `PYTHONPATH` isolation in `firmware/build.sh`**: Unsetting `PYTHONPATH` before activating ESP-IDF prevents nixpkgs Python 3.14 `esptool`/`click`/`cryptography` packages in `nix develop` from shadowing ESP-IDF's Python 3.12 virtualenv.

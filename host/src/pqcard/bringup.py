@@ -688,8 +688,8 @@ def build_parser() -> argparse.ArgumentParser:
     upd.add_argument(
         "--reconnect-timeout",
         type=float,
-        default=30.0,
-        help="post-reboot CCID reconnect timeout in seconds (default: 30)",
+        default=60.0,
+        help="post-reboot CCID reconnect timeout in seconds (default: 60)",
     )
     upd.add_argument("firmware", type=Path, help="firmware .bin image")
     upd.set_defaults(func=command_update)

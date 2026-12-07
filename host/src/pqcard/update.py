@@ -497,7 +497,7 @@ def perform_ccid_update(
     reader_name: str | None = None,
     chunk_size: int = MAX_UPDATE_CHUNK_SIZE,
     transfer_timeout: float = 120.0,
-    reconnect_timeout: float = 30.0,
+    reconnect_timeout: float = 60.0,
     initial_reboot_delay: float = 1.0,
     connect_fn: Callable[[str | None], CardConnection] = connect_card,
     sleep_fn: Callable[[float], None] = time.sleep,

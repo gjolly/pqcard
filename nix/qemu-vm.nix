@@ -125,25 +125,26 @@ EOF
     openssh
     coreutils
   ];
-  qemuPkgConfigDeps = with pkgs; [
-    glib.dev
+  qemuLibDeps = with pkgs; [
+    glib
     pixman
-    zlib.dev
-    zstd.dev
+    zlib
+    zstd
     libslirp
     libaio
-    ncurses.dev
-    bzip2.dev
-    libgcrypt.dev
-    libcap_ng.dev
+    ncurses
+    bzip2
+    libgcrypt
+    libcap_ng
     spice-protocol
   ];
-  qemuCflags = pkgs.lib.concatMapStringsSep " " (p: "-isystem ${pkgs.lib.getDev p}/include") qemuPkgConfigDeps;
-  qemuLdflags = pkgs.lib.concatMapStringsSep " " (p: "-L${pkgs.lib.getLib p}/lib") qemuPkgConfigDeps;
+  qemuIncludePath = pkgs.lib.makeSearchPathOutput "dev" "include" qemuLibDeps;
+  qemuLibraryPath = pkgs.lib.makeSearchPathOutput "lib" "lib" qemuLibDeps;
+  qemuPkgConfigPath =
+    "${pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig" qemuLibDeps}:${pkgs.lib.makeSearchPathOutput "dev" "share/pkgconfig" qemuLibDeps}";
 in
 {
-  inherit qemuBuildDeps qemuCflags qemuLdflags vmInitrd vmTools;
-  qemuPkgConfigPath = "${pkgs.lib.makeSearchPath "lib/pkgconfig" qemuPkgConfigDeps}:${pkgs.lib.makeSearchPath "share/pkgconfig" qemuPkgConfigDeps}";
+  inherit qemuBuildDeps qemuIncludePath qemuLibraryPath qemuPkgConfigPath vmInitrd vmTools;
   vmKernel = "${kernel}/bzImage";
   vmQemuX86 = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";
   vmPathExtra = "${pqcardPkg}/bin:${pkgs.linuxPackages.usbip}/bin:${pkgs.pcsclite}/bin:${pkgs.esptool}/bin:${pkgs.usbutils}/bin:${pkgs.openssh}/bin:${pkgs.bash}/bin:${pkgs.coreutils}/bin:${pkgs.python3}/bin";

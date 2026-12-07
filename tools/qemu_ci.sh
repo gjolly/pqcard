@@ -3,12 +3,12 @@
 # Run via: nix run .#qemu-ci -- [TARGET]
 #
 # Targets:
-#   default   Build/verify pinned QEMU + PQCARD 4MB flash, run PQCARD UART0 boot
-#             & BOOT-button acceptance, Linux KVM USB/IP ROM tests, and full
-#             normal-mode CCID + pqcard-agent + BOOT approval + 0x6600 timeout
+#   default   Build/verify pinned QEMU + PQCARD 4MB flash, run all verified tests
+#             (boot, rom-usb, normal CCID + signing, ROM USB flash + persistence)
 #   boot      Run PQCARD UART0 boot & BOOT-button acceptance only
 #   rom-usb   Run Linux KVM USB/IP ROM enumeration, esptool transfer & reconnect
-#   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval test
+#   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval + 0x6600
+#   flash     Run ROM USB esptool write-flash + return to CCID + key persistence
 #
 # Environment overrides:
 #   QEMU_SRC        Local git checkout of ESP32-S2 QEMU (verified against nix/qemu-pin.json)
@@ -119,6 +119,12 @@ case "$TARGET" in
             --flash "$FLASH_IMG" \
             --qemu-build "$QEMU_BUILD"
         ;;
+    flash)
+        python3 "$ROOT/tools/qemu/test_pqcard_flash.py" \
+            "$WORK/run-flash-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        ;;
     default|all)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
             "$WORK/run-boot-$RUN_ID" \
@@ -132,9 +138,13 @@ case "$TARGET" in
             "$WORK/run-normal-$RUN_ID" \
             --flash "$FLASH_IMG" \
             --qemu-build "$QEMU_BUILD"
+        python3 "$ROOT/tools/qemu/test_pqcard_flash.py" \
+            "$WORK/run-flash-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
         ;;
     *)
-        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal)" >&2
+        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash)" >&2
         exit 2
         ;;
 esac

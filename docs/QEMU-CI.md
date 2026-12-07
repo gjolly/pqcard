@@ -36,7 +36,8 @@ QEMU_SRC=/path/to/qemu nix run .#qemu-ci
 # Individual targets:
 nix run .#qemu-ci -- boot      # PQCARD UART0 boot + QMP BOOT-button/download-mode checks
 nix run .#qemu-ci -- rom-usb   # Linux KVM USB/IP ROM 303a:0002 enumeration, esptool, reconnect
-nix run .#qemu-ci -- normal    # Full CCID 2e8a:10ff + pqcard-agent + BOOT signing (WIP)
+nix run .#qemu-ci -- normal    # Full CCID 2e8a:10ff + pqcard-agent + BOOT signing + 0x6600
+nix run .#qemu-ci -- flash     # ROM USB esptool write-flash + return to CCID + key persistence
 ```
 
 Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
@@ -64,5 +65,5 @@ Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
 | PQCARD firmware boot (ROM -> IDF v5.5 bootloader -> QIO flash -> `pico_openpgp` -> TinyUSB `2e8a:10ff` init) | `nix run .#qemu-ci -- boot` | **PASS** |
 | Host-controlled BOOT press/release & reset into ROM download mode (`boot:0x0`) and back to `boot:0x4` | `nix run .#qemu-ci -- boot` | **PASS** |
 | Linux KVM USB/IP enumeration of ROM `303a:0002` (`/dev/ttyACM0`), `esptool` stub upload + `chip-id`, disconnect/reconnect | `nix run .#qemu-ci -- rom-usb` | **PASS** |
-| Unmodified `pqcard-agent --list-readers`, CCID APDU exchange, BOOT-approved signing + `0x6600` timeout | `nix run .#qemu-ci -- normal` | **WIP** (firmware reaches `TinyUSB Driver installed`, then aborts when `main_task` returns from `app_main()`) |
-| ROM USB `esptool write_flash` upgrade (A -> B), return to CCID, and flash persistence across relaunch | *(planned)* | **WIP** |
+| Unmodified `pqcard-agent --list-readers`, CCID APDU exchange, `ssh-mldsa44-ed25519` keygen, BOOT-approved signing + verify, and `0x6600` timeout | `nix run .#qemu-ci -- normal` | **PASS** |
+| ROM USB `esptool write-flash @flash_args`, return to CCID `2e8a:10ff`, slot-0 key persistence, and post-flash BOOT-approved signing | `nix run .#qemu-ci -- flash` | **PASS** |

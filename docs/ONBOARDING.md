@@ -30,7 +30,8 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
   - [5.2 Sign and upload over CCID](#52-sign-and-upload-over-ccid)
   - [5.3 Confirm status and key persistence](#53-confirm-status-and-key-persistence)
 - [6. Rotating the ML-DSA-87 Update Key](#6-rotating-the-ml-dsa-87-update-key)
-- [7. Recovery and Troubleshooting](#7-recovery-and-troubleshooting)
+- [7. Phase 1 HMAC eFuse Lockdown (Optional)](#7-phase-1-hmac-efuse-lockdown-optional)
+- [8. Recovery and Troubleshooting](#8-recovery-and-troubleshooting)
 
 ---
 
@@ -322,7 +323,80 @@ The rotation statement is signed by the old ML-DSA-87 key; once committed, updat
 
 ---
 
-## 7. Recovery and Troubleshooting
+## 7. Phase 1 HMAC eFuse Lockdown (Optional)
+
+Phase 1 binds `part0` storage (`kbase`) to a read-, write-, and purpose-protected `HMAC_UP` key in `BLOCK_KEY3` (`OPENPGP_HMAC_KEY_ID=3`) and reserves `BLOCK_KEY1`/`BLOCK_KEY2` for the bundle's XTS-AES-256 flash-encryption key while keeping `SPI_BOOT_CRYPT_CNT=0` (Flash Encryption **off**) and `SECURE_BOOT_EN=0` (Secure Boot **off**).
+
+> **Warnings before proceeding:**
+> - **Irreversible eFuse burn:** `BLOCK_KEY1`, `BLOCK_KEY2`, and `BLOCK_KEY3` are permanently written and read/write/purpose protected. Use your real, backed-up `pqcard-keys-<MAC>.tar.age` bundle (section 1).
+> - **`part0` is wiped:** `pqcard lockdown --confirm` erases `part0` (`0x200000`, 1 MiB) so stale software-rooted keys and PINs cannot persist. Back up or re-enroll any existing SSH keys first.
+> - **Security non-claim:** Phase 1 prevents offline PIN brute force from a raw flash dump alone, but **does NOT protect against attacker-controlled firmware / code execution** until Phase 2 Secure Boot is enabled.
+> - **Key loss:** `BLOCK_KEY3` (`HMAC_UP`) is generated randomly at lockdown time and never stored off-chip; losing the chip destroys on-card keys. Losing your `.tar.age` bundle prevents signing future updates or pre-encrypting Phase 3 images.
+
+### 7.1 Build the `PQCARD_LOCKDOWN=1` firmware
+
+```sh
+PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 \
+  BUILD_DIR=pico-openpgp/build-lockdown \
+  bash firmware/build.sh
+```
+
+### 7.2 Inspect the dry-run plan (`--plan`)
+
+Put the board into USB ROM download mode (hold **BOOT**, tap **RST**, release **BOOT**), verify `/dev/ttyACM0` is present, and run `--plan` (strictly read-only):
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --build-dir pico-openpgp/build-lockdown \
+  --plan
+```
+
+Confirm the printed `Device MAC`, `CRYPT_CNT: 0`, and that `BLOCK_KEY1`–`BLOCK_KEY3` are virgin (`USER`, readable/writeable).
+
+### 7.3 Burn eFuses, wipe `part0`, and flash lockdown firmware (`--confirm`)
+
+With the board still in ROM download mode (if `espefuse` reset `/dev/ttyACM0` after `--plan`, wait 1–2 s for it to re-enumerate):
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --build-dir pico-openpgp/build-lockdown \
+  --confirm \
+  --serial <BOARD-SERIAL>
+```
+
+Type `LOCKDOWN <mac>` when prompted. `pqcard lockdown` will:
+
+1. Burn and read/write/purpose-protect `BLOCK_KEY3` (`HMAC_UP`), `BLOCK_KEY1` (`XTS_AES_256_KEY_1`), and `BLOCK_KEY2` (`XTS_AES_256_KEY_2`) in a single `espefuse burn-key` batch, keeping `SPI_BOOT_CRYPT_CNT=0`.
+2. Verify the post-burn `espefuse summary`.
+3. Erase `part0` (`0x200000`, `0x100000` = 1 MiB) and flash the `PQCARD_LOCKDOWN=1` A/B firmware.
+4. Wait for CCID re-enumeration and print the post-reboot `pqcard status`.
+
+### 7.4 Verify security state and re-initialize PINs / keys
+
+```sh
+pqcard status
+```
+
+Confirm the output includes:
+
+```text
+build=lockdown hmac_key_id=3
+hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)
+fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)
+crypt_cnt=0(disabled)
+secure_boot=disabled digests=0:absent,1:absent,2:absent
+secure_download=disabled jtag=enabled
+```
+
+Because `part0` was wiped, repeat [Section 4](#4-set-pins-provision-the-update-key-and-create-ssh-keys) to change the default PINs (`pqcard pin change`), re-provision your ML-DSA-87 update key (`pqcard update-key provision`), and generate/import your SSH keys. To clear all SSH slots later without touching PINs or the update key, run `pqcard reset`.
+
+---
+
+## 8. Recovery and Troubleshooting
 
 Every failure path leaves the active OTA slot bootable and preserves `part0` keys:
 
@@ -346,4 +420,5 @@ Unplugging USB during `pqcard update` is safe: `otadata` is only updated after t
 
 - [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, APDU wire format, and protocol reference
 - [OTA-VALIDATION.md](OTA-VALIDATION.md) — QEMU and physical LOLIN S2 Mini validation results
+- [EFUSE-VALIDATION.md](EFUSE-VALIDATION.md) — Phase 1 HMAC eFuse block map, QEMU validation matrix, and physical hardware checklist
 - [SECURITY-PLAN.md](SECURITY-PLAN.md) — roadmap for eFuse HMAC, Secure Boot v2, and Flash Encryption

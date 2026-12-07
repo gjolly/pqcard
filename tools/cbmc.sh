@@ -31,7 +31,8 @@ printf '%s\n' "$coverage"
 
 # The production helpers must each have at least one covered location. This is
 # stronger than only checking the harness's own main().
-for function in pqc_slot_in_range pqc_public_response_size \
+for function in pqc_slot_in_range pqc_status_response_size \
+                pqc_public_response_size \
                 pqc_list_record_size pqc_output_has_room \
                 pqc_ota_image_size_valid pqc_ota_chunk_valid \
                 pqc_ota_next_offset pqc_ota_data_apdu_split; do

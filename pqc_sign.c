@@ -5,6 +5,8 @@
 #include "key_container.h"
 #include "usb.h"
 
+#include "esp_efuse.h"
+#include "esp_efuse_table.h"
 #include "esp_random.h"
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/eddsa.h"
@@ -773,9 +775,27 @@ static int pqc_delete(uint8_t slot) {
     return SW_OK();
 }
 
+static uint8_t pqc_efuse_prot_flags(esp_efuse_block_t block) {
+    uint8_t flags = 0u;
+    if (esp_efuse_get_key_dis_read(block)) {
+        flags |= 0x01u;
+    }
+    if (esp_efuse_get_key_dis_write(block)) {
+        flags |= 0x02u;
+    }
+    if (esp_efuse_get_keypurpose_dis_write(block)) {
+        flags |= 0x04u;
+    }
+    return flags;
+}
+
 int cmd_pqc_status(void) {
     if (P1(apdu) != 0 || P2(apdu) != 0 || apdu.nc != 0) {
         return SW_INCORRECT_P1P2();
+    }
+    size_t expected_size = 0u;
+    if (!pqc_status_response_size(3u, true, USB_BUFFER_SIZE, &expected_size)) {
+        return SW_EXEC_ERROR();
     }
     uint8_t pw1_retries = 0, pw3_retries = 0;
     file_t *pw_status = file_search_by_fid(EF_PW_PRIV, NULL, SPECIFY_EF);
@@ -783,15 +803,82 @@ int cmd_pqc_status(void) {
         pw1_retries = file_get_data(pw_status)[4];
         pw3_retries = file_get_data(pw_status)[6];
     }
-    size_t size = 0;
+
+    uint8_t build_flags = 0u;
+#ifdef PQCARD_LOCKDOWN
+    build_flags |= 0x01u;
+#endif
+#ifdef OPENPGP_HMAC_KEY_ID
+    build_flags |= 0x02u;
+    const uint8_t hmac_block_id = (uint8_t)OPENPGP_HMAC_KEY_ID;
+#else
+    const uint8_t hmac_block_id = (uint8_t)PQCARD_EFUSE_HMAC_BLOCK;
+#endif
+    const esp_efuse_block_t hmac_block = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + hmac_block_id);
+    const esp_efuse_block_t fe1_block = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + PQCARD_EFUSE_FE_BLOCK_1);
+    const esp_efuse_block_t fe2_block = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + PQCARD_EFUSE_FE_BLOCK_2);
+
+    uint8_t crypt_cnt = 0u;
+    if (esp_efuse_read_field_blob(ESP_EFUSE_SPI_BOOT_CRYPT_CNT, &crypt_cnt, 3u) != ESP_OK) {
+        return SW_EXEC_ERROR();
+    }
+    crypt_cnt &= 0x07u;
+
+    uint8_t sb_digest_mask = 0u;
+    for (esp_efuse_block_t block = EFUSE_BLK_KEY0; block < EFUSE_BLK_KEY_MAX; ++block) {
+        esp_efuse_purpose_t purpose = esp_efuse_get_key_purpose(block);
+        if (purpose >= ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST0 &&
+            purpose <= ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST2) {
+            uint8_t idx = (uint8_t)(purpose - ESP_EFUSE_KEY_PURPOSE_SECURE_BOOT_DIGEST0);
+            sb_digest_mask |= (uint8_t)(1u << idx);
+        }
+    }
+    for (unsigned idx = 0u; idx < 3u; ++idx) {
+        if (esp_efuse_get_digest_revoke(idx)) {
+            sb_digest_mask |= (uint8_t)(1u << (idx + 4u));
+        }
+    }
+
+    uint8_t sec_flags = 0u;
+    if (esp_efuse_read_field_bit(ESP_EFUSE_SECURE_BOOT_EN)) {
+        sec_flags |= 0x01u;
+    }
+    if (esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD)) {
+        sec_flags |= 0x02u;
+    }
+    if (esp_efuse_read_field_bit(ESP_EFUSE_HARD_DIS_JTAG)) {
+        sec_flags |= 0x04u;
+    }
+    if (esp_efuse_read_field_bit(ESP_EFUSE_SOFT_DIS_JTAG)) {
+        sec_flags |= 0x08u;
+    }
+
+    size_t size = 0u;
     res_APDU[size++] = PQC_RECORD_VERSION;
     res_APDU[size++] = PQC_SLOT_COUNT;
     res_APDU[size++] = pw1_retries;
     res_APDU[size++] = pw3_retries;
-    res_APDU[size++] = 3;
-    res_APDU[size++] = 44;
-    res_APDU[size++] = 65;
-    res_APDU[size++] = 87;
+    res_APDU[size++] = 3u;
+    res_APDU[size++] = 44u;
+    res_APDU[size++] = 65u;
+    res_APDU[size++] = 87u;
+    res_APDU[size++] = PQC_STATUS_SECURITY_VERSION;
+    res_APDU[size++] = PQC_STATUS_SECURITY_PAYLOAD_LEN;
+    res_APDU[size++] = build_flags;
+    res_APDU[size++] = hmac_block_id;
+    res_APDU[size++] = (uint8_t)esp_efuse_get_key_purpose(hmac_block);
+    res_APDU[size++] = pqc_efuse_prot_flags(hmac_block);
+    res_APDU[size++] = (uint8_t)esp_efuse_get_key_purpose(fe1_block);
+    res_APDU[size++] = pqc_efuse_prot_flags(fe1_block);
+    res_APDU[size++] = (uint8_t)esp_efuse_get_key_purpose(fe2_block);
+    res_APDU[size++] = pqc_efuse_prot_flags(fe2_block);
+    res_APDU[size++] = crypt_cnt;
+    res_APDU[size++] = sb_digest_mask;
+    res_APDU[size++] = sec_flags;
+    res_APDU[size++] = 0u;
+    if (size != expected_size) {
+        return SW_EXEC_ERROR();
+    }
     res_APDU_size = (uint16_t)size;
     return SW_OK();
 }

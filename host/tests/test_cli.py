@@ -179,6 +179,144 @@ class PubkeyCommandTests(TypedTestCase):
             )
 
 
+class StatusParsingTests(TypedTestCase):
+    @staticmethod
+    def _build_status_bytes(
+        *,
+        build_flags: int = 0,
+        hmac_block: int = 3,
+        hmac_purpose: int = 0,
+        hmac_prot: int = 0,
+        fe1_purpose: int = 0,
+        fe1_prot: int = 0,
+        fe2_purpose: int = 0,
+        fe2_prot: int = 0,
+        crypt_cnt: int = 0,
+        sb_digest_mask: int = 0,
+        sec_flags: int = 0,
+    ) -> bytes:
+        header = bytes([1, 8, 3, 3, 3, 44, 65, 87])
+        ext = bytes(
+            [
+                bringup.PQC_STATUS_SECURITY_VERSION,
+                bringup.PQC_STATUS_SECURITY_PAYLOAD_LEN,
+                build_flags,
+                hmac_block,
+                hmac_purpose,
+                hmac_prot,
+                fe1_purpose,
+                fe1_prot,
+                fe2_purpose,
+                fe2_prot,
+                crypt_cnt,
+                sb_digest_mask,
+                sec_flags,
+                0,
+            ]
+        )
+        return header + ext
+
+    def test_legacy_status_backwards_compatible(self) -> None:
+        raw = bytes([1, 8, 3, 3, 3, 44, 65, 87])
+        status = bringup.parse_status(raw)
+        self.assertEqual(status.version, 1)
+        self.assertEqual(status.slots, 8)
+        self.assertEqual(status.levels, (44, 65, 87))
+        self.assertIsNone(status.security)
+        formatted = bringup.format_status(status)
+        self.assertEqual(
+            formatted,
+            "version=1 slots=8 pw1_retries=3 pw3_retries=3\nlevels=44,65,87",
+        )
+
+    def test_unprovisioned_soft_status(self) -> None:
+        raw = self._build_status_bytes()
+        status = bringup.parse_status(raw)
+        assert status.security is not None
+        self.assertEqual(status.security.build_flavor, "soft")
+        self.assertFalse(status.security.flash_encryption_enabled)
+        self.assertFalse(status.security.secure_boot_enabled)
+        formatted = bringup.format_status(status)
+        self.assertIn("build=soft hmac_key_id=none", formatted)
+        self.assertIn("hmac=BLOCK_KEY3:USER(none)", formatted)
+        self.assertIn("fe1=BLOCK_KEY1:USER(none) fe2=BLOCK_KEY2:USER(none)", formatted)
+        self.assertIn("crypt_cnt=0(disabled)", formatted)
+        self.assertIn(
+            "secure_boot=disabled digests=0:absent,1:absent,2:absent", formatted
+        )
+        self.assertIn("secure_download=disabled jtag=enabled", formatted)
+
+    def test_lockdown_hmac_fe_provisioned_status(self) -> None:
+        raw = self._build_status_bytes(
+            build_flags=0x03,
+            hmac_block=3,
+            hmac_purpose=8,
+            hmac_prot=0x07,
+            fe1_purpose=2,
+            fe1_prot=0x07,
+            fe2_purpose=3,
+            fe2_prot=0x07,
+            crypt_cnt=0,
+        )
+        status = bringup.parse_status(raw)
+        assert status.security is not None
+        self.assertEqual(status.security.build_flavor, "lockdown")
+        self.assertTrue(status.security.hmac_build)
+        self.assertFalse(status.security.flash_encryption_enabled)
+        formatted = bringup.format_status(status)
+        self.assertIn("build=lockdown hmac_key_id=3", formatted)
+        self.assertIn("hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)", formatted)
+        self.assertIn(
+            "fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) "
+            "fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)",
+            formatted,
+        )
+        self.assertIn("crypt_cnt=0(disabled)", formatted)
+
+    def test_secure_boot_sdm_jtag_and_odd_crypt_cnt(self) -> None:
+        raw = self._build_status_bytes(
+            build_flags=0x03,
+            hmac_block=3,
+            hmac_purpose=8,
+            hmac_prot=0x07,
+            fe1_purpose=2,
+            fe1_prot=0x07,
+            fe2_purpose=3,
+            fe2_prot=0x07,
+            crypt_cnt=1,
+            sb_digest_mask=0x61,  # slot 0 present, slots 1 and 2 revoked
+            sec_flags=0x0F,  # sb + sdm + hard/soft jtag
+        )
+        status = bringup.parse_status(raw)
+        assert status.security is not None
+        self.assertTrue(status.security.flash_encryption_enabled)
+        self.assertTrue(status.security.secure_boot_enabled)
+        self.assertTrue(status.security.security_download_enabled)
+        self.assertEqual(status.security.jtag_state, "hard+soft-disabled")
+        formatted = bringup.format_status(status)
+        self.assertIn("crypt_cnt=1(enabled)", formatted)
+        self.assertIn(
+            "secure_boot=enabled digests=0:present,1:revoked,2:revoked", formatted
+        )
+        self.assertIn("secure_download=enabled jtag=hard+soft-disabled", formatted)
+
+    def test_malformed_and_truncated_status_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            bringup.parse_status(b"\x01\x08\x03")
+        with self.assertRaises(ValueError):
+            bringup.parse_status(bytes([1, 8, 3, 3, 3, 44, 65, 87, 1]))
+        with self.assertRaises(ValueError):
+            bringup.parse_status(
+                bytes([1, 8, 3, 3, 3, 44, 65, 87, 2, 12]) + b"\x00" * 12
+            )
+        with self.assertRaises(ValueError):
+            bringup.parse_status(
+                bytes([1, 8, 3, 3, 3, 44, 65, 87, 1, 12]) + b"\x00" * 5
+            )
+        with self.assertRaises(ValueError):
+            bringup.parse_status(self._build_status_bytes(hmac_block=6))
+
+
 class EnvCommandTests(TypedTestCase):
     def test_env_prints_export(self) -> None:
         output = io.StringIO()

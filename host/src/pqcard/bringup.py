@@ -15,6 +15,7 @@ import getpass
 import hashlib
 import shlex
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TextIO, cast
 
@@ -290,13 +291,218 @@ def confirm_action(message: str, assume_yes: bool = False) -> None:
         raise ValueError("cancelled")
 
 
-def print_status(data: bytes) -> None:
+PQC_STATUS_SECURITY_VERSION = 1
+PQC_STATUS_SECURITY_PAYLOAD_LEN = 12
+
+EFUSE_KEY_PURPOSES: dict[int, str] = {
+    0: "USER",
+    1: "RESERVED",
+    2: "XTS_AES_256_KEY_1",
+    3: "XTS_AES_256_KEY_2",
+    4: "XTS_AES_128_KEY",
+    5: "HMAC_DOWN_ALL",
+    6: "HMAC_DOWN_JTAG",
+    7: "HMAC_DOWN_DIGITAL_SIGNATURE",
+    8: "HMAC_UP",
+    9: "SECURE_BOOT_DIGEST0",
+    10: "SECURE_BOOT_DIGEST1",
+    11: "SECURE_BOOT_DIGEST2",
+}
+
+
+@dataclass(frozen=True)
+class KeyBlockSecurity:
+    block_index: int
+    purpose: int
+    rd_dis: bool
+    wr_dis: bool
+    purpose_wr_dis: bool
+
+    @property
+    def purpose_name(self) -> str:
+        return EFUSE_KEY_PURPOSES.get(self.purpose, f"UNKNOWN({self.purpose})")
+
+    @property
+    def protection_summary(self) -> str:
+        parts: list[str] = []
+        if self.rd_dis:
+            parts.append("rd")
+        if self.wr_dis:
+            parts.append("wr")
+        if self.purpose_wr_dis:
+            parts.append("purpose")
+        return ",".join(parts) if parts else "none"
+
+
+@dataclass(frozen=True)
+class SecurityStatus:
+    lockdown_build: bool
+    hmac_build: bool
+    hmac: KeyBlockSecurity
+    fe1: KeyBlockSecurity
+    fe2: KeyBlockSecurity
+    crypt_cnt: int
+    sb_digest_present: tuple[bool, bool, bool]
+    sb_digest_revoked: tuple[bool, bool, bool]
+    secure_boot_enabled: bool
+    security_download_enabled: bool
+    hard_dis_jtag: bool
+    soft_dis_jtag: bool
+
+    @property
+    def flash_encryption_enabled(self) -> bool:
+        return (self.crypt_cnt & 0x07).bit_count() % 2 == 1
+
+    @property
+    def build_flavor(self) -> str:
+        if self.lockdown_build:
+            return "lockdown"
+        if self.hmac_build:
+            return "efuse"
+        return "soft"
+
+    @property
+    def jtag_state(self) -> str:
+        if self.hard_dis_jtag and self.soft_dis_jtag:
+            return "hard+soft-disabled"
+        if self.hard_dis_jtag:
+            return "hard-disabled"
+        if self.soft_dis_jtag:
+            return "soft-disabled"
+        return "enabled"
+
+
+@dataclass(frozen=True)
+class StatusInfo:
+    version: int
+    slots: int
+    pw1_retries: int
+    pw3_retries: int
+    levels: tuple[int, ...]
+    security: SecurityStatus | None
+
+
+def _parse_key_block_security(
+    block_index: int, purpose: int, prot: int
+) -> KeyBlockSecurity:
+    return KeyBlockSecurity(
+        block_index=block_index,
+        purpose=purpose,
+        rd_dis=bool(prot & 0x01),
+        wr_dis=bool(prot & 0x02),
+        purpose_wr_dis=bool(prot & 0x04),
+    )
+
+
+def parse_status(data: bytes) -> StatusInfo:
     if len(data) < 5 or data[4] > len(data) - 5:
         raise ValueError("invalid PQC_STATUS response")
-    print(
-        f"version={data[0]} slots={data[1]} pw1_retries={data[2]} pw3_retries={data[3]}"
+    level_count = data[4]
+    levels = tuple(data[5 : 5 + level_count])
+    offset = 5 + level_count
+    security: SecurityStatus | None = None
+    if offset < len(data):
+        if len(data) - offset < 2:
+            raise ValueError("truncated PQC_STATUS security extension header")
+        ext_version = data[offset]
+        ext_len = data[offset + 1]
+        if ext_version != PQC_STATUS_SECURITY_VERSION:
+            raise ValueError(f"unsupported PQC_STATUS security version {ext_version}")
+        if ext_len < PQC_STATUS_SECURITY_PAYLOAD_LEN or (
+            offset + 2 + ext_len > len(data)
+        ):
+            raise ValueError("truncated PQC_STATUS security extension payload")
+        payload = data[offset + 2 : offset + 2 + ext_len]
+        build_flags = payload[0]
+        hmac_block = payload[1]
+        if hmac_block > 5:
+            raise ValueError(f"invalid HMAC block index {hmac_block}")
+        sb_mask = payload[9]
+        sec_flags = payload[10]
+        fe1_block = keys.DEFAULT_BLOCK_MAP["flash_encryption_key_1"]
+        fe2_block = keys.DEFAULT_BLOCK_MAP["flash_encryption_key_2"]
+        security = SecurityStatus(
+            lockdown_build=bool(build_flags & 0x01),
+            hmac_build=bool(build_flags & 0x02),
+            hmac=_parse_key_block_security(hmac_block, payload[2], payload[3]),
+            fe1=_parse_key_block_security(fe1_block, payload[4], payload[5]),
+            fe2=_parse_key_block_security(fe2_block, payload[6], payload[7]),
+            crypt_cnt=payload[8] & 0x07,
+            sb_digest_present=(
+                bool(sb_mask & 0x01),
+                bool(sb_mask & 0x02),
+                bool(sb_mask & 0x04),
+            ),
+            sb_digest_revoked=(
+                bool(sb_mask & 0x10),
+                bool(sb_mask & 0x20),
+                bool(sb_mask & 0x40),
+            ),
+            secure_boot_enabled=bool(sec_flags & 0x01),
+            security_download_enabled=bool(sec_flags & 0x02),
+            hard_dis_jtag=bool(sec_flags & 0x04),
+            soft_dis_jtag=bool(sec_flags & 0x08),
+        )
+    return StatusInfo(
+        version=data[0],
+        slots=data[1],
+        pw1_retries=data[2],
+        pw3_retries=data[3],
+        levels=levels,
+        security=security,
     )
-    print("levels=" + ",".join(str(level) for level in data[5 : 5 + data[4]]))
+
+
+def format_status(status: StatusInfo) -> str:
+    lines = [
+        (
+            f"version={status.version} slots={status.slots} "
+            f"pw1_retries={status.pw1_retries} pw3_retries={status.pw3_retries}"
+        ),
+        "levels=" + ",".join(str(level) for level in status.levels),
+    ]
+    sec = status.security
+    if sec is not None:
+        hmac_key_str = str(sec.hmac.block_index) if sec.hmac_build else "none"
+        lines.append(f"build={sec.build_flavor} hmac_key_id={hmac_key_str}")
+        lines.append(
+            f"hmac=BLOCK_KEY{sec.hmac.block_index}:{sec.hmac.purpose_name}"
+            f"({sec.hmac.protection_summary})"
+        )
+        lines.append(
+            f"fe1=BLOCK_KEY{sec.fe1.block_index}:{sec.fe1.purpose_name}"
+            f"({sec.fe1.protection_summary}) "
+            f"fe2=BLOCK_KEY{sec.fe2.block_index}:{sec.fe2.purpose_name}"
+            f"({sec.fe2.protection_summary})"
+        )
+        fe_state = "enabled" if sec.flash_encryption_enabled else "disabled"
+        lines.append(f"crypt_cnt={sec.crypt_cnt}({fe_state})")
+        digests: list[str] = []
+        for idx in range(3):
+            present = sec.sb_digest_present[idx]
+            revoked = sec.sb_digest_revoked[idx]
+            if present and revoked:
+                state = "present+revoked"
+            elif present:
+                state = "present"
+            elif revoked:
+                state = "revoked"
+            else:
+                state = "absent"
+            digests.append(f"{idx}:{state}")
+        sb_state = "enabled" if sec.secure_boot_enabled else "disabled"
+        lines.append(f"secure_boot={sb_state} digests={','.join(digests)}")
+        sdm_state = "enabled" if sec.security_download_enabled else "disabled"
+        lines.append(f"secure_download={sdm_state} jtag={sec.jtag_state}")
+    return "\n".join(lines)
+
+
+def query_status(connection: CardConnection) -> StatusInfo:
+    return parse_status(apdu(connection, PQC_INS_STATUS, 0, 0, response_size=64))
+
+
+def print_status(data: bytes) -> None:
+    print(format_status(parse_status(data)))
 
 
 def command_status(connection: CardConnection, args: object) -> None:

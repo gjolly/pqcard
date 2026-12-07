@@ -42,11 +42,27 @@
 #define PQC_MAX_SIGNATURE_SIZE (4627u + 133u)
 #define PQC_MAX_PUBLIC_REPLY_SIZE (2u + PQC_MLDSA_PUBLIC_MAX + 2u + PQC_CLASSICAL_PUBLIC_MAX)
 
+#define PQC_STATUS_SECURITY_VERSION 1u
+#define PQC_STATUS_SECURITY_PAYLOAD_LEN 12u
+#define PQC_STATUS_SECURITY_EXT_LEN (2u + PQC_STATUS_SECURITY_PAYLOAD_LEN)
+
 /* Shared, side-effect-free bounds arithmetic. These helpers are used by the
  * APDU handlers below and by the CBMC harness, so the properties verified
  * there are the properties the firmware actually executes. */
 static inline bool pqc_slot_in_range(uint8_t slot) {
     return slot < PQC_SLOT_COUNT;
+}
+
+static inline bool pqc_status_response_size(size_t level_count, bool has_security, size_t capacity, size_t *size) {
+    if (level_count > 16u) {
+        return false;
+    }
+    size_t total = 5u + level_count + (has_security ? PQC_STATUS_SECURITY_EXT_LEN : 0u);
+    if (total > capacity) {
+        return false;
+    }
+    *size = total;
+    return true;
 }
 
 static inline bool pqc_public_response_size(size_t ml_public_len, size_t classical_public_len, size_t capacity,

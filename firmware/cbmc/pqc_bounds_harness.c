@@ -30,6 +30,22 @@ void check_slot_bounds(void) {
     assert(pqc_slot_in_range(slot) == (slot < PQC_SLOT_COUNT));
 }
 
+void check_status_response_bounds(void) {
+    size_t level_count;
+    bool has_security;
+    size_t capacity;
+    size_t size;
+
+    __CPROVER_assume(capacity <= HARNESS_MAX_CAPACITY);
+
+    bool ok = pqc_status_response_size(level_count, has_security, capacity, &size);
+    if (ok) {
+        assert(level_count <= 16u);
+        assert(size == 5u + level_count + (has_security ? PQC_STATUS_SECURITY_EXT_LEN : 0u));
+        assert(size <= capacity);
+    }
+}
+
 void check_public_response_bounds(void) {
     size_t ml_len;
     size_t classical_len;
@@ -112,6 +128,8 @@ void check_ota_bounds(void) {
 void check_reachable_maxima(void) {
     size_t size = 0;
 
+    assert(pqc_status_response_size(3u, true, HARNESS_MAX_CAPACITY, &size));
+    assert(size == 8u + PQC_STATUS_SECURITY_EXT_LEN);
     assert(pqc_list_record_size(PQC_LABEL_MAX, PQC_COMMENT_MAX, &size));
     assert(size == 6u + PQC_LABEL_MAX + PQC_COMMENT_MAX);
     assert(pqc_public_response_size(PQC_MLDSA_PUBLIC_MAX, PQC_CLASSICAL_PUBLIC_MAX, HARNESS_MAX_CAPACITY, &size));
@@ -127,6 +145,7 @@ void check_reachable_maxima(void) {
 
 int main(void) {
     check_slot_bounds();
+    check_status_response_bounds();
     check_public_response_bounds();
     check_list_record_bounds();
     check_output_room();

@@ -43,12 +43,14 @@ let
     nativeBuildInputs = [ pkgs.cpio pkgs.gzip pkgs.xz ];
   } ''
     mkdir -p root/bin root/sbin root/proc root/sys root/dev root/run root/tmp \
-             root/nix/store root/work root/lib/modules
+             root/etc root/root root/nix/store root/work root/lib/modules
+    printf 'root:x:0:0:root:/root:/bin/sh\n' > root/etc/passwd
+    printf 'root:x:0:\n' > root/etc/group
     cp ${pkgs.pkgsStatic.busybox}/bin/busybox root/bin/busybox
     chmod 755 root/bin/busybox
-    for cmd in sh mount mkdir ls cat echo sleep ip ifconfig route insmod poweroff \
+    for cmd in sh mount mkdir ls cat echo printf sleep ip ifconfig route insmod poweroff \
                nc grep awk sed head tail tr cut sort wc cp mv rm chmod dmesg uname \
-               ln seq readlink basename dirname kill ps mktemp find test true false; do
+               ln seq readlink basename dirname kill ps mktemp find test true false setsid; do
       ln -s busybox "root/bin/$cmd"
     done
 

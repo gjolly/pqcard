@@ -34,6 +34,10 @@ PIN_EOF
 chmod +x /work/fake-pinentry.sh
 export PQCARD_PINENTRY=/work/fake-pinentry.sh
 
+run_no_tty() {
+  python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)' "$@"
+}
+
 echo "=== 1. Waiting for ESP32-S2 PQCARD USB/IP device ==="
 for i in $(seq 1 80); do
   if usbip --tcp-port "$USBIP_PORT" list -r 10.0.2.2 2>/dev/null | grep -q "1-1"; then
@@ -91,7 +95,7 @@ pqcard --reader "$READER" list
 echo "PASS_READONLY: status and list succeeded"
 
 echo "=== 6. Provisioning disposable ssh-mldsa44-ed25519 key in slot 0 ==="
-pqcard --reader "$READER" keygen --slot 0 --alg ssh-mldsa44-ed25519 --comment ci-test
+printf '12345678\n' | run_no_tty pqcard --reader "$READER" keygen --slot 0 --alg ssh-mldsa44-ed25519 --comment ci-test
 pqcard --reader "$READER" list
 pqcard --reader "$READER" pubkey --slot 0 > /work/id_test.pub
 cat /work/id_test.pub
@@ -114,7 +118,14 @@ ssh-add -l
 ssh-keygen -Y sign -f /work/id_test.pub -n file /work/msg.txt > /work/sign.log 2>&1 &
 SIGN_PID=$!
 
-sleep 2
+echo "Waiting for pqcard-agent to request BOOT approval..."
+for i in $(seq 1 80); do
+  if grep -q "Press the BOOT button" /work/agent.log 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+done
+sleep 0.2
 echo "Pressing and releasing virtual BOOT button..."
 ctl BOOT_PRESS
 sleep 0.2
@@ -130,7 +141,7 @@ wait "$AGENT_PID" 2>/dev/null || true
 
 echo "=== 8. Repeating signing WITHOUT pressing BOOT -> expecting 0x6600 timeout ==="
 set +e
-pqcard --reader "$READER" sign --slot 0 --message /work/msg.txt --output /work/timeout.sig > /work/timeout.log 2>&1
+printf '123456\n' | run_no_tty pqcard --reader "$READER" sign --slot 0 --message /work/msg.txt --output /work/timeout.sig > /work/timeout.log 2>&1
 SIGN_RC=$?
 set -e
 cat /work/timeout.log

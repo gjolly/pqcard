@@ -4,10 +4,11 @@
 #
 # Targets:
 #   default   Build/verify pinned QEMU + PQCARD 4MB flash, run PQCARD UART0 boot
-#             & BOOT-button acceptance and Linux KVM USB/IP ROM tests
+#             & BOOT-button acceptance, Linux KVM USB/IP ROM tests, and full
+#             normal-mode CCID + pqcard-agent + BOOT approval + 0x6600 timeout
 #   boot      Run PQCARD UART0 boot & BOOT-button acceptance only
 #   rom-usb   Run Linux KVM USB/IP ROM enumeration, esptool transfer & reconnect
-#   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval test (WIP)
+#   normal    Run full normal-mode CCID + pqcard-agent + BOOT approval test
 #
 # Environment overrides:
 #   QEMU_SRC        Local git checkout of ESP32-S2 QEMU (verified against nix/qemu-pin.json)
@@ -125,6 +126,10 @@ case "$TARGET" in
             --qemu-build "$QEMU_BUILD"
         python3 "$ROOT/tools/qemu/test_usbip_rom.py" \
             "$WORK/run-rom-usb-$RUN_ID" \
+            --flash "$FLASH_IMG" \
+            --qemu-build "$QEMU_BUILD"
+        python3 "$ROOT/tools/qemu/test_pqcard_normal.py" \
+            "$WORK/run-normal-$RUN_ID" \
             --flash "$FLASH_IMG" \
             --qemu-build "$QEMU_BUILD"
         ;;

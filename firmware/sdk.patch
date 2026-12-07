@@ -67,6 +67,32 @@ index 6bf1e29..2caf9d7 100644
      MLD_CONFIG_NAMESPACE_PREFIX=mldsa
  )
  
+diff --git a/config/esp32/partitions.csv b/config/esp32/partitions.csv
+index 9e3cf3a..37d4a5a 100644
+--- a/config/esp32/partitions.csv
++++ b/config/esp32/partitions.csv
+@@ -3,5 +3,7 @@
+ 
+ nvs,      data, nvs,      0x11000, 0x6000
+ phy_init, data, phy,      0x17000, 0x1000
+-factory,  app,  factory,  0x20000, 1M
+-part0,    0x40, 0x1,     0x200000,  1M,
++otadata,  data, ota,      0x18000, 0x2000
++ota_0,    app,  ota_0,    0x20000, 1M
++part0,    0x40, 0x1,     0x200000, 1M
++ota_1,    app,  ota_1,   0x300000, 1M
+diff --git a/config/esp32/sdkconfig.defaults b/config/esp32/sdkconfig.defaults
+index d1d7c47..9cf22f2 100644
+--- a/config/esp32/sdkconfig.defaults
++++ b/config/esp32/sdkconfig.defaults
+@@ -7,6 +7,7 @@ CONFIG_TINYUSB_TASK_STACK_SIZE=16384
+ CONFIG_PARTITION_TABLE_CUSTOM=y
+ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="pico-keys-sdk/config/esp32/partitions.csv"
+ CONFIG_PARTITION_TABLE_FILENAME="pico-keys-sdk/config/esp32/partitions.csv"
++CONFIG_PARTITION_TABLE_OFFSET=0x10000
+ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 diff --git a/picokeys_sdk_import.cmake b/picokeys_sdk_import.cmake
 index 365212e..869b591 100644
 --- a/picokeys_sdk_import.cmake

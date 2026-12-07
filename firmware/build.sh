@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the factory image with a project-local ESP-IDF install.
+# Build the A/B OTA firmware image with a project-local ESP-IDF install.
 set -eo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -35,5 +35,28 @@ fi
 source "$idf/export.sh"
 
 cd "$root/pico-openpgp"
-idf.py -B "$build_dir" -DIDF_TARGET=esp32s2 \
+idf.py -B "$build_dir" -DSDKCONFIG="$build_dir/sdkconfig" -DIDF_TARGET=esp32s2 \
     -DOPENPGP_HMAC_KEY_ID="${OPENPGP_HMAC_KEY_ID:-}" build
+
+# Build-time size checks (ADR-001): reserve 4096 bytes for the RSA-3072
+# Secure Boot v2 signature block on both bootloader and app images.
+bootloader_bin="$build_dir/bootloader/bootloader.bin"
+app_bin="$build_dir/pico_openpgp.bin"
+sig_block_bytes=4096
+max_bootloader_bytes=$((0x10000 - 0x1000))
+max_app_slot_bytes=$((0x100000))
+
+bootloader_size=$(stat -c '%s' "$bootloader_bin")
+app_size=$(stat -c '%s' "$app_bin")
+
+if (( bootloader_size + sig_block_bytes > max_bootloader_bytes )); then
+    echo "ERROR: bootloader.bin ($bootloader_size B) + $sig_block_bytes B signature exceeds $max_bootloader_bytes B budget before partition table at 0x10000" >&2
+    exit 1
+fi
+if (( app_size + sig_block_bytes > max_app_slot_bytes )); then
+    echo "ERROR: pico_openpgp.bin ($app_size B) + $sig_block_bytes B signature exceeds $max_app_slot_bytes B OTA slot size" >&2
+    exit 1
+fi
+printf 'Size check OK: bootloader=%d/%d B (with 4 KB sig headroom), app=%d/%d B (with 4 KB sig headroom)\n' \
+    "$((bootloader_size + sig_block_bytes))" "$max_bootloader_bytes" \
+    "$((app_size + sig_block_bytes))" "$max_app_slot_bytes"

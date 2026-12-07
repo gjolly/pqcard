@@ -225,16 +225,16 @@ def _extract_trimmed(data: bytes, start: int, max_len: int) -> bytes:
 
 
 def _prepare_flash_payload(flash_img: Path, payload_dir: Path) -> None:
-    """Extract bootloader, partition table, and factory app into a flash_args dir."""
+    """Extract bootloader, partition table, and ota_0 app into a flash_args dir."""
     payload_dir.mkdir(parents=True, exist_ok=True)
     raw = flash_img.read_bytes()
-    (payload_dir / "bootloader.bin").write_bytes(_extract_trimmed(raw, 0x1000, 0x7000))
-    (payload_dir / "partition-table.bin").write_bytes(_extract_trimmed(raw, 0x8000, 0x1000))
+    (payload_dir / "bootloader.bin").write_bytes(_extract_trimmed(raw, 0x1000, 0xF000))
+    (payload_dir / "partition-table.bin").write_bytes(_extract_trimmed(raw, 0x10000, 0x1000))
     (payload_dir / "pico_openpgp.bin").write_bytes(_extract_trimmed(raw, 0x20000, 0x100000))
     (payload_dir / "flash_args").write_text(
         "--flash-mode dio --flash-freq 80m --flash-size 4MB\n"
         "0x1000 bootloader.bin\n"
-        "0x8000 partition-table.bin\n"
+        "0x10000 partition-table.bin\n"
         "0x20000 pico_openpgp.bin\n"
     )
 

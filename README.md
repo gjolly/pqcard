@@ -40,7 +40,7 @@ ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 | Guide | What it covers |
 | --- | --- |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install host tools (`pqcard`, `pqcard-agent`, `pcscd`, `esptool`, `openssl` 3.5+, `age`, `pinentry`) on **Ubuntu / Debian** and **NixOS** |
-| [docs/ONBOARDING.md](docs/ONBOARDING.md) | Generate & back up your per-device key bundle, download/sign/flash the initial release, provision the ML-DSA-87 update key, and run **CCID A/B OTA updates** |
+| [docs/ONBOARDING.md](docs/ONBOARDING.md) | Generate & back up your per-device key bundle, download/sign/flash the initial release, provision the ML-DSA-87 update key, run **CCID A/B OTA updates**, and execute staged **Phase 1 HMAC / Phase 2 Secure Boot v2 lockdown** |
 | [docs/USAGE.md](docs/USAGE.md) | Quick start, creating/importing/deleting SSH keys, running `pqcard-agent` as a user service, PIN/BOOT approval, and OpenSSH compatibility |
 | [docs/BUILD.md](docs/BUILD.md) | Build the ESP32-S2 firmware from source on NixOS, inspect/back up flash, and run local checks (`nix run .#check`, `nix run .#qemu-ci`, CodeQL) |
 
@@ -108,6 +108,8 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 - [`docs/CCID-OTA-PROTOCOL.md`](docs/CCID-OTA-PROTOCOL.md): CCID A/B OTA partition layout, APDU wire format, and recovery.
 - [`docs/SECURITY-PLAN.md`](docs/SECURITY-PLAN.md): security hardening roadmap (OTA, eFuse HMAC, Secure Boot v2, Flash Encryption).
 - [`docs/OTA-VALIDATION.md`](docs/OTA-VALIDATION.md): QEMU and physical LOLIN S2 Mini OTA validation results.
+- [`docs/EFUSE-VALIDATION.md`](docs/EFUSE-VALIDATION.md): Phase 1 HMAC eFuse lockdown QEMU and physical validation results.
+- [`docs/SB-VALIDATION.md`](docs/SB-VALIDATION.md): Phase 2 Secure Boot v2 QEMU validation matrix, error codes, and physical checklist.
 - [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md), [`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md), [`docs/M3-VALIDATION.md`](docs/M3-VALIDATION.md): milestone hardware validation records.
 - [`docs/STATIC-ANALYSIS.md`](docs/STATIC-ANALYSIS.md): local and CI checks, baseline and suppression policy.
 - [`docs/QEMU-CI.md`](docs/QEMU-CI.md): headless ESP32-S2 QEMU + Linux KVM USB/IP test harness.

@@ -31,7 +31,8 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
   - [5.3 Confirm status and key persistence](#53-confirm-status-and-key-persistence)
 - [6. Rotating the ML-DSA-87 Update Key](#6-rotating-the-ml-dsa-87-update-key)
 - [7. Phase 1 HMAC eFuse Lockdown (Optional)](#7-phase-1-hmac-efuse-lockdown-optional)
-- [8. Recovery and Troubleshooting](#8-recovery-and-troubleshooting)
+- [8. Phase 2 Secure Boot v2 Lockdown (Irreversible)](#8-phase-2-secure-boot-v2-lockdown-irreversible)
+- [9. Recovery and Troubleshooting](#9-recovery-and-troubleshooting)
 
 ---
 
@@ -396,7 +397,100 @@ Because `part0` was wiped, repeat [Section 4](#4-set-pins-provision-the-update-k
 
 ---
 
-## 8. Recovery and Troubleshooting
+## 8. Phase 2 Secure Boot v2 Lockdown (Irreversible)
+
+> **BYOK model:** PQCARD never ships vendor-signed firmware. You own the RSA-3072 Secure Boot key (`secure_boot_signing_key.pem`) inside your `.tar.age` key bundle. Burning `SECURE_BOOT_EN=1` permanently binds the chip to your public-key digest in `BLOCK_KEY0` and **permanently disables ESP32-S2 USB ROM download**. On a LOLIN S2 Mini (which does not expose UART0 `GPIO43`/`GPIO44`), dual-signature CCID A/B OTA (`pqcard update`) is the **only** remaining firmware update path.
+
+### 8.1 Pre-gate checklist (complete BEFORE Stage 2b)
+
+Do **not** run Stage 2b (`SECURE_BOOT_EN=1`) until every item below is verified:
+
+- [ ] Phase 1 HMAC eFuse lockdown ([Section 7](#7-phase-1-hmac-efuse-lockdown-optional)) is complete (`BLOCK_KEY3` `HMAC_UP`, `BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2`, `SPI_BOOT_CRYPT_CNT=0`).
+- [ ] Dual-signature CCID A/B OTA (`pqcard update`) has been verified on this board ([Section 5](#5-updating-firmware-over-usb-ccid-ab-ota)).
+- [ ] Your encrypted key bundle (`pqcard-keys-<SERIAL>.tar.age`) is backed up in two separate locations and restore (`pqcard keys unpack`) has been rehearsed.
+- [ ] Emulated Secure Boot v2 rehearsal passes (`nix run .#qemu-ci -- sb`; see [SB-VALIDATION.md](SB-VALIDATION.md)).
+- [ ] You accept that USB ROM recovery is permanently disabled on the LOLIN S2 Mini once `SECURE_BOOT_EN=1` is burned.
+
+### 8.2 Stage 2a: Burn `BLOCK_KEY0` digest, revoke slots 1–2, and rehearse signed boot (`SECURE_BOOT_EN=0`)
+
+Stage 2a works on both already-Phase-1-locked boards (preserving `part0` keys and leaving `BLOCK_KEY1`–`BLOCK_KEY3` untouched) and virgin boards (burning Phase 1 + Stage 2a together). It burns your RSA-3072 public-key digest into `BLOCK_KEY0` (`SECURE_BOOT_DIGEST0`, write-protected, readable), revokes unused digest slots 1 and 2 (`SECURE_BOOT_KEY_REVOKE1=1`, `SECURE_BOOT_KEY_REVOKE2=1` — one production digest, no recovery digest), and flashes the RSA-3072-signed `PQCARD_LOCKDOWN=1` (`CONFIG_SECURE_BOOT_V2_ENABLED=y`) bootloader and app while keeping `SECURE_BOOT_EN=0` and `SPI_BOOT_CRYPT_CNT=0`.
+
+Put the board in USB ROM download mode (hold **BOOT**, tap **RST**, release **BOOT**), then run `--plan` first:
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --build-dir pico-openpgp/build-lockdown \
+  --stage 2a \
+  --plan
+```
+
+Confirm the plan shows `BLOCK_KEY0 <- RSA-3072 public-key digest`, `SECURE_BOOT_KEY_REVOKE1=1, SECURE_BOOT_KEY_REVOKE2=1`, `SECURE_BOOT_EN stays 0`, and `CRYPT_CNT: 0`. Then execute Stage 2a:
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --build-dir pico-openpgp/build-lockdown \
+  --stage 2a \
+  --confirm \
+  --serial <BOARD-SERIAL>
+```
+
+Type `LOCKDOWN-2A <mac>` when prompted, then press **RST** when prompted to boot into CCID mode. Verify the pre-gate before proceeding:
+
+1. `pqcard status` reports `secure_boot=disabled digests=0:present,1:revoked,2:revoked secure_download=disabled jtag=enabled crypt_cnt=0(disabled)`.
+2. Existing SSH keys and signing still work (`pqcard list`, `ssh-keygen -Y sign`).
+3. A dual-signed CCID update (`pqcard update`) succeeds cleanly.
+
+### 8.3 Stage 2b: Enable Secure Boot v2, Secure Download Mode, and JTAG disable (**IRREVERSIBLE**)
+
+> **IRREVERSIBLE POINT OF NO RETURN:** Stage 2b burns `DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `ENABLE_SECURITY_DOWNLOAD=1`, `SECURE_BOOT_EN=1`, and write-protects `RD_DIS` in a single atomic `espefuse` batch. `SPI_BOOT_CRYPT_CNT` remains `0` (Flash Encryption stays off) and `DIS_DOWNLOAD_MODE` is **not** burned. After this step, `espefuse` and USB ROM download are permanently disabled on ESP32-S2.
+
+Re-enter USB ROM download mode, inspect `--plan`, and confirm Stage 2b:
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --stage 2b \
+  --plan
+
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --stage 2b \
+  --confirm \
+  --serial <BOARD-SERIAL>
+```
+
+Type `LOCKDOWN-2B <mac>` when prompted, then press **RST** to boot into signed normal CCID mode. Confirm `pqcard status` reports:
+
+```text
+build=lockdown hmac_key_id=3
+hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)
+fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)
+crypt_cnt=0(disabled)
+secure_boot=enabled digests=0:present,1:revoked,2:revoked
+secure_download=enabled jtag=hard+soft-disabled
+```
+
+### 8.4 Key management, key loss, and handover after Secure Boot v2
+
+PQCARD separates two distinct update keys:
+
+| Key | Location | Rotatable? | Loss consequence |
+| --- | --- | --- | --- |
+| **RSA-3072 Secure Boot key** (`secure_boot_signing_key.pem`) | Digest in `BLOCK_KEY0` (slots 1 & 2 revoked) | **No** (immutable after `SECURE_BOOT_EN=1`) | Permanently freezes the device to its currently installed firmware. Existing SSH keys and new `pqcard keygen` continue to work, but no future firmware can ever be signed. |
+| **ML-DSA-87 CCID update key** (`update_signing_key.pem`) | Public key in `part0` (`0x1028`) | **Yes** (`pqcard update-key rotate`, requires PW3 + old key) | Prevents authorizing CCID OTA updates (`pqcard update`). |
+
+- **Handover (`pqcard reset`)**: Requires PW3 (`pqcard reset` / `pqcard delete --all`). Wipes all occupied SSH key slots (`0..7`) while preserving PINs and the ML-DSA-87 update key. Note that a previous owner who retains `secure_boot_signing_key.pem` (and an update path) can still sign firmware for that chip.
+- **Intentionally freezing firmware**: Under the BYOK model, destroying `secure_boot_signing_key.pem` after Stage 2b lockdown is the only way to prevent even the owner from signing extracting firmware later (at the cost of permanently preventing future firmware updates).
+
+---
+
+## 9. Recovery and Troubleshooting
 
 Every failure path leaves the active OTA slot bootable and preserves `part0` keys:
 
@@ -421,4 +515,5 @@ Unplugging USB during `pqcard update` is safe: `otadata` is only updated after t
 - [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, APDU wire format, and protocol reference
 - [OTA-VALIDATION.md](OTA-VALIDATION.md) — QEMU and physical LOLIN S2 Mini validation results
 - [EFUSE-VALIDATION.md](EFUSE-VALIDATION.md) — Phase 1 HMAC eFuse block map, QEMU validation matrix, and physical hardware checklist
-- [SECURITY-PLAN.md](SECURITY-PLAN.md) — roadmap for eFuse HMAC, Secure Boot v2, and Flash Encryption
+- [SB-VALIDATION.md](SB-VALIDATION.md) — Phase 2 Secure Boot v2 QEMU validation matrix, observed error codes, and physical checklist
+- [SECURITY-PLAN.md](SECURITY-PLAN.md) — roadmap for eFuse HMAC, Secure Boot v2, `DIS_DOWNLOAD_MODE` evaluation, and Flash Encryption

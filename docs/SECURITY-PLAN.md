@@ -550,3 +550,32 @@ Acceptance:
 - OTA: not implemented.
 - Second secure-boot digest / recovery key: not planned.
 - `age` vs `gpg`: choose `age` unless there is a reason not to.
+
+## 12. `DIS_DOWNLOAD_MODE` Evaluation (SB-07)
+
+### Context
+
+`ENABLE_SECURITY_DOWNLOAD` (Secure Download Mode, burned in Stage 2b via `pqcard lockdown --stage 2b`) disables the ROM flasher stub, `espefuse`, SRAM/register reads and writes, and arbitrary code execution in ROM download mode, while still allowing `esptool --no-stub write-flash` over UART0. By contrast, `DIS_DOWNLOAD_MODE` permanently disables ROM download mode altogether—eliminating the UART0 flash-write path (which otherwise bypasses the app-level ML-DSA-87 manifest check for any previously owner-signed RSA-3072 image), at the cost of permanently removing last-resort UART0 recovery.
+
+### Decision
+
+| Target | Decision | Rationale |
+| --- | --- | --- |
+| **Default `pqcard lockdown` (Stages phase1, 2a, 2b)** | **Do NOT burn `DIS_DOWNLOAD_MODE`** | No stage of `pqcard lockdown` burns `DIS_DOWNLOAD_MODE`. Secure Download Mode (`ENABLE_SECURITY_DOWNLOAD=1`) + `SECURE_BOOT_EN=1` + JTAG disable is the default production baseline. |
+| **Deployed LOLIN S2 Mini** | **Keep unburned by default (optional manual final step)** | `SECURE_BOOT_EN=1` already permanently disables the ESP32-S2 ROM USB-OTG download stack, and the S2 Mini does not route UART0 (`GPIO43`/`GPIO44`) to castellated pads. With `ENABLE_SECURITY_DOWNLOAD=1`, an attacker with microsoldering still cannot run unsigned code or `espefuse`; the only residual UART0 risk is flashing an older owner-signed RSA-3072 image (downgrade without ML-DSA-87). Operators who explicitly want to close even microsoldering UART0 downgrade may burn `DIS_DOWNLOAD_MODE=1` manually **only after** physical `SB-05` (#27) passes and a backup card is enrolled. |
+| **UART0-equipped boards (`HW-01`)** | **Keep unburned for recovery/dev/CI; optional manual opt-in for deployed units** | Preserves `esptool --no-stub` UART0 recovery if the bootloader or both OTA slots become unusable. Development and hardware CI boards must **never** burn `DIS_DOWNLOAD_MODE`. |
+
+### Brick risk, replacement, and credential re-enrollment plan
+
+- **Brick risk**: If the bootloader or both `ota_0`/`ota_1` partitions become unbootable on a board with `DIS_DOWNLOAD_MODE=1` (or on a LOLIN S2 Mini without microsoldering once `SECURE_BOOT_EN=1`), the board is permanently bricked and cannot be reflashed.
+- **Key loss on replacement**: Because `BLOCK_KEY3` (`HMAC_UP`) is randomly generated per chip, read-protected in silicon, and never exported, SSH private keys generated on-card are permanently lost when a board is bricked or replaced.
+- **Replacement & re-enrollment procedure**:
+  1. Always maintain a second enrolled PQCARD (or an offline recovery SSH key) in `authorized_keys` / GitHub before deploying a locked-down card as a primary credential.
+  2. Revoke the bricked/lost card's SSH public keys from all hosts and forges.
+  3. Generate a fresh per-device key bundle (`pqcard keys init`) for the replacement board's MAC, back it up as `.tar.age`, and onboard it via [ONBOARDING.md](ONBOARDING.md) (including [Section 8](ONBOARDING.md#8-phase-2-secure-boot-v2-lockdown-irreversible)).
+  4. Generate new SSH keys on the replacement card (`pqcard keygen`) and enroll the new public keys.
+
+### Cross-references
+
+- [ONBOARDING.md — Section 8: Phase 2 Secure Boot v2 Lockdown](ONBOARDING.md#8-phase-2-secure-boot-v2-lockdown-irreversible)
+- [SB-VALIDATION.md — Phase 2 Secure Boot v2 Validation](SB-VALIDATION.md)

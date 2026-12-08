@@ -40,6 +40,7 @@ nix run .#qemu-ci -- normal    # Full CCID 2e8a:10ff + pqcard-agent + BOOT signi
 nix run .#qemu-ci -- flash     # ROM USB esptool write-flash + return to CCID + key persistence
 nix run .#qemu-ci -- ota       # Full 8-step CCID A/B dual-signature OTA + power-loss + rollback matrix
 nix run .#qemu-ci -- efuse     # Phase 1 HMAC eFuse lockdown, status, persistence & soft-reset matrix
+nix run .#qemu-ci -- sb        # Phase 2 Secure Boot v2 staged lockdown (2a/2b), rejection & OTA matrix
 ```
 
 Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
@@ -71,3 +72,4 @@ Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
 | ROM USB `esptool write-flash @flash_args`, return to CCID `2e8a:10ff`, slot-0 key persistence, and post-flash BOOT-approved signing | `nix run .#qemu-ci -- flash` | **PASS** |
 | CCID A/B dual-signature OTA matrix: key provisioning, wrong ML-DSA rejection before slot erase, altered/corrupt image rejection, mid-write power loss, `0.4.0 -> 0.4.1` slot switch (589 KB in 13.9 s), and crash-on-boot rollback | `nix run .#qemu-ci -- ota` | **PASS** |
 | Phase 1 HMAC eFuse lockdown matrix: unprovisioned lockdown boot rejection (`ESP_ERR_INVALID_STATE`), `pqcard lockdown --plan/--confirm` (burning `BLOCK_KEY3` `HMAC_UP` + `BLOCK_KEY1/2` FE key, `CRYPT_CNT=0`, wiping `part0`, flashing `PQCARD_LOCKDOWN=1`), `pqcard status` security state, `keygen`/`import`/`pin change`/BOOT-approved sign/reboot persistence, and PW3 `pqcard reset` preserving PINs & ML-DSA-87 update key | `nix run .#qemu-ci -- efuse` | **PASS** |
+| Phase 2 Secure Boot v2 matrix: staged `pqcard lockdown --stage 2a/2b` (burning `BLOCK_KEY0` `SECURE_BOOT_DIGEST0`, revoking slots 1–2, then atomic `SECURE_BOOT_EN=1` + `ENABLE_SECURITY_DOWNLOAD=1` + `HARD_DIS_JTAG=1`/`SOFT_DIS_JTAG=1` + `WR_DIS_RD_DIS=1`), unsigned/wrong-RSA (`0x6A80`) & wrong-ML-DSA (`0x6982`) CCID OTA rejection, dual-signed `0.5.0 -> 0.5.1` A/B switch, crash rollback, SSH signing persistence, and SBv2 bootloader + ROM rejection of wrong-RSA-key images | `nix run .#qemu-ci -- sb` | **PASS** |

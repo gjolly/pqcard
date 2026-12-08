@@ -139,7 +139,10 @@ class PackageFirmwareTests(unittest.TestCase):
             (lock_dir / "sdkconfig").write_text(
                 "CONFIG_SECURE_BOOT=y\n"
                 "CONFIG_SECURE_BOOT_V2_ENABLED=y\n"
-                "# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set\n",
+                "# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set\n"
+                "CONFIG_SECURE_FLASH_ENC_ENABLED=y\n"
+                "CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y\n"
+                "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y\n",
                 encoding="utf-8",
             )
 

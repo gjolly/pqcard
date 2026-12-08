@@ -137,7 +137,7 @@ verify_secure_boot_signing() {
     local lock_dir="$root/pico-openpgp/build-check-lockdown"
     local lock_cfg="$lock_dir/sdkconfig"
 
-    echo "==> Firmware: Secure Boot v2 sdkconfig & RSA-3072 signing check"
+    echo "==> Firmware: Secure Boot v2 + Release Flash Encryption sdkconfig & signing check"
     if grep -q '^CONFIG_SECURE_BOOT=y$' "$soft_cfg"; then
         echo "ERROR: soft build must not enable CONFIG_SECURE_BOOT" >&2
         return 1
@@ -146,9 +146,20 @@ verify_secure_boot_signing() {
         echo "ERROR: efuse build must not enable CONFIG_SECURE_BOOT" >&2
         return 1
     fi
+    if grep -q '^CONFIG_SECURE_FLASH_ENC_ENABLED=y$' "$soft_cfg"; then
+        echo "ERROR: soft build must not enable CONFIG_SECURE_FLASH_ENC_ENABLED" >&2
+        return 1
+    fi
+    if grep -q '^CONFIG_SECURE_FLASH_ENC_ENABLED=y$' "$efuse_cfg"; then
+        echo "ERROR: efuse build must not enable CONFIG_SECURE_FLASH_ENC_ENABLED" >&2
+        return 1
+    fi
     grep -q '^CONFIG_SECURE_BOOT=y$' "$lock_cfg"
     grep -q '^CONFIG_SECURE_BOOT_V2_ENABLED=y$' "$lock_cfg"
     grep -q '^# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set$' "$lock_cfg"
+    grep -q '^CONFIG_SECURE_FLASH_ENC_ENABLED=y$' "$lock_cfg"
+    grep -q '^CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y$' "$lock_cfg"
+    grep -q '^CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y$' "$lock_cfg"
     if grep -q '^CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=y$' "$lock_cfg"; then
         echo "ERROR: lockdown build must not enable CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC" >&2
         return 1

@@ -68,7 +68,7 @@ index 6bf1e29..2caf9d7 100644
  )
  
 diff --git a/config/esp32/partitions.csv b/config/esp32/partitions.csv
-index 3becf08..43c99e4 100755
+index 3becf08..8430c55 100755
 --- a/config/esp32/partitions.csv
 +++ b/config/esp32/partitions.csv
 @@ -3,5 +3,7 @@
@@ -79,7 +79,7 @@ index 3becf08..43c99e4 100755
 -part0,    0x40, 0x1,     0x200000,  1M,
 +otadata,  data, ota,      0x18000, 0x2000
 +ota_0,    app,  ota_0,    0x20000, 1M
-+part0,    0x40, 0x1,     0x200000, 1M
++part0,    0x40, 0x1,     0x200000, 1M, encrypted
 +ota_1,    app,  ota_1,   0x300000, 1M
 diff --git a/config/esp32/sdkconfig.defaults b/config/esp32/sdkconfig.defaults
 index 3d002fb..8df9e17 100755
@@ -159,7 +159,7 @@ index 365212e..e2729f0 100644
  if(ENABLE_PQC)
      if(NOT ESP_PLATFORM)
 diff --git a/src/compat/esp_compat.h b/src/compat/esp_compat.h
-index a49016b..2523a4c 100644
+index a49016b..1f82185 100644
 --- a/src/compat/esp_compat.h
 +++ b/src/compat/esp_compat.h
 @@ -43,7 +43,12 @@ static inline void task_wrapper(void *arg) {
@@ -176,6 +176,257 @@ index a49016b..2523a4c 100644
  #define multicore_reset_core1() do { if (hcore1) { eTaskState e = eTaskGetState(hcore1); if (e <= eSuspended) { vTaskDelete(hcore1); }} }while(0)
  #define sleep_ms(a) vTaskDelay(a / portTICK_PERIOD_MS)
  static inline uint32_t board_millis(void) {
+@@ -59,8 +64,16 @@ typedef SemaphoreHandle_t semaphore_t;
+ #define sem_release(a) xSemaphoreGive(*(a))
+ #define sem_acquire_blocking(a) xSemaphoreTake(*(a), portMAX_DELAY)
+ #define multicore_lockout_victim_init() (void)0
++#if defined(ENABLE_PQCARD) && defined(CONFIG_IDF_TARGET_ESP32S2)
++/* ESP32-S2 is single-core and core0 already has higher priority than core1.
++ * Calling vTaskSuspend(hcore1) before esp_partition_* can deadlock if hcore1
++ * holds the heap or SPI-flash mutex when preempted by core0. */
++static inline bool multicore_lockout_start_timeout_us(int a) { (void)a; return true; }
++static inline bool multicore_lockout_end_timeout_us(int a) { (void)a; return true; }
++#else
+ static inline bool multicore_lockout_start_timeout_us(int a) { if (hcore1) { vTaskSuspend(hcore1); } return true; }
+ static inline bool multicore_lockout_end_timeout_us(int a) { if (hcore1) { vTaskResume(hcore1); } return true; }
++#endif
+ 
+ #endif
+ 
+diff --git a/src/fs/file.c b/src/fs/file.c
+index f1d1a96..ad1c849 100644
+--- a/src/fs/file.c
++++ b/src/fs/file.c
+@@ -396,7 +396,8 @@ void file_scan_flash(void) {
+     file_initialize_flash(false); //soft initialization
+     uint32_t r1 = (uint32_t)flash_read_uintptr(end_rom_pool);
+     uint32_t r2 = (uint32_t)flash_read_uintptr(end_rom_pool + sizeof(uintptr_t));
+-    if ((r1 == 0xffffffff || r1 == 0xefefefef) && (r2 == 0xffffffff || r2 == 0xefefefef)) {
++    if (((r1 == 0xffffffff || r1 == 0xefefefef) && (r2 == 0xffffffff || r2 == 0xefefefef)) ||
++        low_flash_is_erased(end_rom_pool, 2 * sizeof(uintptr_t))) {
+         printf("First initialization (or corrupted!)\n");
+         low_flash_first_init();
+         //flash_commit();
+diff --git a/src/fs/flash.h b/src/fs/flash.h
+index a93a1e3..d55e4d8 100644
+--- a/src/fs/flash.h
++++ b/src/fs/flash.h
+@@ -52,6 +52,7 @@ extern void flash_task(void);
+ extern void low_flash_init(void);
+ extern int low_flash_first_init(void);
+ extern int low_flash_recover_journal(bool force);
++extern bool low_flash_is_erased(uintptr_t addr, size_t len);
+ extern void flash_commit(void);
+ extern bool flash_commit_sync(uint32_t timeout_ms);
+ 
+diff --git a/src/fs/low_flash.c b/src/fs/low_flash.c
+index 5ac7185..1979cc2 100644
+--- a/src/fs/low_flash.c
++++ b/src/fs/low_flash.c
+@@ -30,6 +30,7 @@
+  #include "boot/picobin.h"
+ #else
+  #ifdef ESP_PLATFORM
++  #include "sdkconfig.h"
+   #include "compat/esp_compat.h"
+   #include "esp_partition.h"
+   const esp_partition_t *part0;
+@@ -130,6 +131,9 @@ _Static_assert((JOURNAL_STATUS_PENDING & JOURNAL_STATUS_EMPTY) == JOURNAL_STATUS
+ _Static_assert((JOURNAL_STATUS_DONE & JOURNAL_STATUS_PENDING) == JOURNAL_STATUS_DONE, "");
+ static bool journal_pending = false, journal_finalize_pending = false;
+ static uintptr_t pending_journal_addr;
++#if defined(ESP_PLATFORM) && defined(CONFIG_SECURE_FLASH_ENC_ENABLED)
++static flash_journal_t pending_journal_entry;
++#endif
+ #endif
+ 
+ #define FLASH_SECTOR(x) ((x) & -FLASH_SECTOR_SIZE)
+@@ -184,6 +188,21 @@ static int do_flash_op_erase_program(uintptr_t addr, const uint8_t *data, size_t
+ static int journal_mark_done(void) {
+     uint8_t *journal_data = data_page;
+     memset(journal_data, 0xFF, sizeof(data_page));
++#if defined(ESP_PLATFORM) && defined(CONFIG_SECURE_FLASH_ENC_ENABLED)
++    if (part0 && part0->encrypted) {
++        flash_journal_t *journal_entry = (flash_journal_t *)journal_data;
++        *journal_entry = pending_journal_entry;
++        journal_entry->status = JOURNAL_STATUS_DONE;
++        int ret = do_flash_op_erase_program(pending_journal_addr, journal_data, FLASH_PAGE_SIZE);
++        if (ret == PICOKEYS_ERR_NO_MEMORY) {
++            return ret;
++        }
++        journal_pending = false;
++        journal_finalize_pending = false;
++        journal_slot = 0;
++        return ret;
++    }
++#endif
+     size_t entry_offset = (journal_slot * sizeof(flash_journal_t)) % FLASH_PAGE_SIZE;
+     flash_journal_t *journal_entry = (flash_journal_t *)(journal_data + entry_offset);
+     journal_entry->status = JOURNAL_STATUS_DONE;
+@@ -262,26 +281,45 @@ void low_flash_task(void) {
+                     }
+                 }
+                 // Two-step write to ensure that the journal entry is not marked as pending until the journal is complete
+-                journal_entry->status = JOURNAL_STATUS_EMPTY;
+-                int ret = do_flash_op_program(addr_journal, journal_data, FLASH_PAGE_SIZE);
+-                if (ret == PICOKEYS_ERR_NO_MEMORY) {
+-                    printf("WARN: FLASH JOURNAL WRITE FAILED\n");
+-                    goto out;
+-                }
+-                if (ret != PICOKEYS_OK) {
+-                    printf("WARN: FLASH JOURNAL WRITE FAILED\n");
+-                }
+-                memset(journal_data, 0xFF, sizeof(data_page));
+-                journal_entry->status = JOURNAL_STATUS_PENDING;
+-                ret = do_flash_op_program(addr_journal, journal_data, FLASH_PAGE_SIZE);
+-                if (ret == PICOKEYS_ERR_NO_MEMORY) {
+-                    printf("WARN: FLASH JOURNAL WRITE FAILED\n");
+-                    goto out;
+-                }
+-                journal_pending = true;
+-                pending_journal_addr = addr_journal;
+-                if (ret != PICOKEYS_OK) {
+-                    printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++#if defined(ESP_PLATFORM) && defined(CONFIG_SECURE_FLASH_ENC_ENABLED)
++                if (part0 && part0->encrypted) {
++                    journal_entry->status = JOURNAL_STATUS_PENDING;
++                    pending_journal_entry = *journal_entry;
++                    int ret = do_flash_op_erase_program(journal_sector, journal_data, FLASH_PAGE_SIZE);
++                    if (ret == PICOKEYS_ERR_NO_MEMORY) {
++                        printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++                        goto out;
++                    }
++                    journal_pending = true;
++                    pending_journal_addr = journal_sector;
++                    flash_updated = true;
++                    if (ret != PICOKEYS_OK) {
++                        printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++                    }
++                } else
++#endif
++                {
++                    journal_entry->status = JOURNAL_STATUS_EMPTY;
++                    int ret = do_flash_op_program(addr_journal, journal_data, FLASH_PAGE_SIZE);
++                    if (ret == PICOKEYS_ERR_NO_MEMORY) {
++                        printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++                        goto out;
++                    }
++                    if (ret != PICOKEYS_OK) {
++                        printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++                    }
++                    memset(journal_data, 0xFF, sizeof(data_page));
++                    journal_entry->status = JOURNAL_STATUS_PENDING;
++                    ret = do_flash_op_program(addr_journal, journal_data, FLASH_PAGE_SIZE);
++                    if (ret == PICOKEYS_ERR_NO_MEMORY) {
++                        printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++                        goto out;
++                    }
++                    journal_pending = true;
++                    pending_journal_addr = addr_journal;
++                    if (ret != PICOKEYS_OK) {
++                        printf("WARN: FLASH JOURNAL WRITE FAILED\n");
++                    }
+                 }
+             }
+             bool transaction_ok = true;
+@@ -417,6 +455,35 @@ static bool journal_entry_valid_at(const flash_journal_t *entry, uintptr_t journ
+ }
+ #endif
+ 
++bool low_flash_is_erased(uintptr_t addr, size_t len) {
++#if defined(ESP_PLATFORM) && defined(CONFIG_SECURE_FLASH_ENC_ENABLED)
++    if (part0 && part0->encrypted) {
++        uint8_t raw[16];
++        size_t off = 0;
++        while (off < len) {
++            size_t chunk = (len - off > sizeof(raw)) ? sizeof(raw) : (len - off);
++            if (esp_partition_read_raw(part0, addr + off, raw, chunk) != ESP_OK) {
++                return false;
++            }
++            for (size_t i = 0; i < chunk; i++) {
++                if (raw[i] != 0xFF) {
++                    return false;
++                }
++            }
++            off += chunk;
++        }
++        return true;
++    }
++#endif
++    const uint8_t *p = flash_read(addr);
++    for (size_t i = 0; i < len; i++) {
++        if (p[i] != 0xFF) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ int low_flash_recover_journal(bool force) {
+ #if defined(PICO_PLATFORM) || defined(ESP_PLATFORM)
+     uintptr_t journal_sector = FLASH_SECTOR(last_base) - FLASH_SECTOR_SIZE;
+@@ -431,7 +498,8 @@ int low_flash_recover_journal(bool force) {
+         uint16_t candidate_pos = 0;
+         for (uint16_t pos = 0; pos + sizeof(flash_journal_t) <= FLASH_SECTOR_SIZE; pos += sizeof(flash_journal_t)) {
+             flash_journal_t *entry = (flash_journal_t *)&sector_data[pos];
+-            if (journal_entry_is_erased(entry)) {
++            if (low_flash_is_erased(journal_sector + pos, sizeof(flash_journal_t)) ||
++                journal_entry_is_erased(entry)) {
+                 break;
+             }
+             if (!journal_entry_valid_at(entry, journal_sector)) {
+@@ -482,7 +550,11 @@ int low_flash_recover_journal(bool force) {
+             // For first initialization, journal is found done.
+             uint8_t *data_internal = flash_pages[i].page;
+             memset(data_internal, 0xFF, sizeof(flash_pages[i].page));
++#ifdef ESP_PLATFORM
++            memcpy(data_internal, flash_read(redo), FLASH_SECTOR_SIZE);
++#else
+             memcpy(data_internal, (const uint8_t *)redo, FLASH_SECTOR_SIZE);
++#endif
+             int ret = do_flash_op_erase_program(target, (const uint8_t *)data_internal, FLASH_SECTOR_SIZE);
+             if (ret == PICOKEYS_ERR_NO_MEMORY) {
+                 printf("WARN: FLASH RESTORE FAILED\n");
+@@ -495,11 +567,22 @@ int low_flash_recover_journal(bool force) {
+ 
+         uint8_t *journal_data = data_page;
+         memset(journal_data, 0xFF, sizeof(data_page));
+-        size_t entry_offset_in_page = candidate_pos % FLASH_PAGE_SIZE;
+-        flash_journal_t *new_entry = (flash_journal_t *)&journal_data[entry_offset_in_page];
+-        new_entry->status = JOURNAL_STATUS_DONE;
+-        uintptr_t page_addr = journal_sector + (candidate_pos / FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
+-        int ret = do_flash_op_program(page_addr, journal_data, FLASH_PAGE_SIZE);
++        int ret;
++#if defined(ESP_PLATFORM) && defined(CONFIG_SECURE_FLASH_ENC_ENABLED)
++        if (part0 && part0->encrypted) {
++            flash_journal_t *new_entry = (flash_journal_t *)journal_data;
++            *new_entry = *candidate;
++            new_entry->status = JOURNAL_STATUS_DONE;
++            ret = do_flash_op_erase_program(journal_sector, journal_data, FLASH_PAGE_SIZE);
++        } else
++#endif
++        {
++            size_t entry_offset_in_page = candidate_pos % FLASH_PAGE_SIZE;
++            flash_journal_t *new_entry = (flash_journal_t *)&journal_data[entry_offset_in_page];
++            new_entry->status = JOURNAL_STATUS_DONE;
++            uintptr_t page_addr = journal_sector + (candidate_pos / FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
++            ret = do_flash_op_program(page_addr, journal_data, FLASH_PAGE_SIZE);
++        }
+         if (ret == PICOKEYS_ERR_NO_MEMORY) {
+             printf("WARN: FLASH JOURNAL WRITE FAILED\n");
+             return PICOKEYS_EXEC_ERROR;
+@@ -535,7 +618,11 @@ int low_flash_first_init(void) {
+     entry->target_addr[0] = FLASH_SECTOR(end_data_pool);
+     flash_program_block(journal_sector, CONST_BYTE_ARRAY(journal_data, sizeof(journal_data)));
+     last_journal_sector = journal_sector;
++#if defined(ESP_PLATFORM) && defined(CONFIG_SECURE_FLASH_ENC_ENABLED)
++    journal_slot = (part0 && part0->encrypted) ? 0 : 1;
++#else
+     journal_slot = 1;
++#endif
+ #endif
+ 
+     return PICOKEYS_OK;
 diff --git a/src/led/led.c b/src/led/led.c
 index 145cafb..42b8e3d 100644
 --- a/src/led/led.c

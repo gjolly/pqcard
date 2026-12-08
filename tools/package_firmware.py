@@ -160,6 +160,9 @@ def validate_build_dir(
             "CONFIG_SECURE_BOOT=y",
             "CONFIG_SECURE_BOOT_V2_ENABLED=y",
             "# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set",
+            "CONFIG_SECURE_FLASH_ENC_ENABLED=y",
+            "CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y",
+            "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y",
         ):
             if required_cfg not in sdkconfig_lines:
                 raise PackageError(
@@ -176,6 +179,11 @@ def validate_build_dir(
         if "CONFIG_SECURE_BOOT=y" in sdkconfig_lines:
             raise PackageError(
                 "soft release build must not enable CONFIG_SECURE_BOOT (use --flavor lockdown)"
+            )
+        if "CONFIG_SECURE_FLASH_ENC_ENABLED=y" in sdkconfig_lines:
+            raise PackageError(
+                "soft release build must not enable CONFIG_SECURE_FLASH_ENC_ENABLED "
+                "(use --flavor lockdown)"
             )
 
     flash_args_text = (build_dir / "flash_args").read_text(encoding="utf-8")

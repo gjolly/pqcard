@@ -1,21 +1,29 @@
-# PQCARD lockdown Secure Boot v2 sdkconfig overlay (SB-01).
+# PQCARD lockdown Secure Boot v2 + Release Flash Encryption sdkconfig overlay
+# (SB-01 / FE-02).
 #
 # Enables Secure Boot v2 (RSA-3072) verification in both the second-stage
-# bootloader and app OTA path (esp_ota_end) while keeping build outputs
-# unsigned by default (BYOK external signing via pqcard export, pqcard update,
-# or PQCARD_SIGNING_KEY).
+# bootloader and app OTA path (esp_ota_end) and Release XTS-AES-256 Flash
+# Encryption while keeping build outputs unsigned and unencrypted by default
+# (BYOK external signing/pre-encryption via pqcard lockdown, pqcard export,
+# pqcard update, or PQCARD_SIGNING_KEY).
 #
 # Never burns eFuses at build or boot:
-# - The bootloader auto-burn hook is disabled by bootloader_components/pqcard_sb_guard.
+# - Both bootloader auto-burn hooks (esp_secure_boot_v2_permanently_enable and
+#   esp_flash_encrypt_init) are guarded by bootloader_components/pqcard_sb_guard.
 # - CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y prevents ESP-IDF's app startup
-#   (esp_efuse_startup.c) from auto-burning ENABLE_SECURITY_DOWNLOAD during
-#   Phase 1 or Stage 2a rehearsal; ENABLE_SECURITY_DOWNLOAD, SECURE_BOOT_EN,
-#   HARD_DIS_JTAG, SOFT_DIS_JTAG, and WR_DIS_RD_DIS are all burned explicitly
-#   in one atomic host batch by `pqcard lockdown --stage 2b`.
+#   (esp_efuse_startup.c) from auto-burning ENABLE_SECURITY_DOWNLOAD at boot;
+#   all security eFuses (ENABLE_SECURITY_DOWNLOAD, SPI_BOOT_CRYPT_CNT=7,
+#   SECURE_BOOT_EN, HARD_DIS_JTAG, SOFT_DIS_JTAG, DIS_DOWNLOAD_MANUAL_ENCRYPT,
+#   DIS_DOWNLOAD_ICACHE/DCACHE, DIS_BOOT_REMAP, DIS_LEGACY_SPI_BOOT, and
+#   WR_DIS_RD_DIS) are burned explicitly in one atomic host batch by
+#   `pqcard lockdown --confirm`.
 CONFIG_SECURE_BOOT=y
 CONFIG_SECURE_BOOT_V2_ENABLED=y
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
 CONFIG_SECURE_BOOT_FLASH_BOOTLOADER_DEFAULT=y
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
 CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y
 CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=n
 CONFIG_SECURE_BOOT_ALLOW_JTAG=n

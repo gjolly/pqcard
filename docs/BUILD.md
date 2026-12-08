@@ -43,7 +43,9 @@ Build outputs are written to `pico-openpgp/build/` (or `$BUILD_DIR`):
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `OPENPGP_HMAC_KEY_ID` | *(unset)* | Unset uses zero eFuse key slots (software storage fallback). Set to a burned `HMAC_UP` eFuse block index (e.g. `0`) for hardware-backed storage root; use the same index on future builds for that board. |
-| `BUILD_DIR` | `pico-openpgp/build` | Custom absolute build directory (useful for building multiple variants side-by-side). |
+| `PQCARD_LOCKDOWN` | `0` | Set to `1` to build the lockdown flavor: defaults `OPENPGP_HMAC_KEY_ID=3`, applies `firmware/sdkconfig.lockdown` (`CONFIG_SECURE_BOOT=y`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n`, `CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=n`), and disables bootloader eFuse auto-burn (`pqcard_sb_guard`) so all eFuse writes remain host-controlled via `pqcard lockdown`. Outputs remain unsigned by default (BYOK). |
+| `PQCARD_SIGNING_KEY` | *(unset)* | Optional path to an owner RSA-3072 Secure Boot v2 private key PEM. When set, `firmware/build.sh` signs and verifies `bootloader/bootloader-signed.bin` and `pico_openpgp-signed.bin` alongside the unsigned binaries (never burning eFuses). |
+| `BUILD_DIR` | `pico-openpgp/build` | Custom build directory (relative paths are resolved against the caller's working directory). |
 | `PQCARD_APP_VERSION` | *(IDF default)* | Override `esp_app_desc_t.version` (e.g. `0.4.0`). |
 | `PQCARD_FORCE_STAGE` | `0` | Set to `1` to force re-staging `pico-openpgp/` from the pinned upstream commit and re-applying patches. |
 | `PQCARD_TEST_CRASH_ON_BOOT` | *(unset)* | Set to `1` to build a test image that restarts without confirming OTA (for rollback validation only). |

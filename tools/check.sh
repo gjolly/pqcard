@@ -58,7 +58,9 @@ run_python() {
 run_format() {
     echo "==> C: clang-format"
     clang-format --dry-run --Werror \
-        pqc_sign.c pqc_sign.h pqc_update.c pqc_update.h firmware/cbmc/pqc_bounds_harness.c
+        pqc_sign.c pqc_sign.h pqc_update.c pqc_update.h \
+        firmware/cbmc/pqc_bounds_harness.c \
+        firmware/bootloader_components/pqcard_sb_guard/pqcard_sb_guard.c
 }
 
 run_cbmc() {
@@ -129,6 +131,59 @@ find_clang_tidy() {
     printf '%s\n' "${matches[-1]}"
 }
 
+verify_secure_boot_signing() {
+    local soft_cfg="$root/pico-openpgp/build-check-soft/sdkconfig"
+    local efuse_cfg="$root/pico-openpgp/build-check-efuse/sdkconfig"
+    local lock_dir="$root/pico-openpgp/build-check-lockdown"
+    local lock_cfg="$lock_dir/sdkconfig"
+
+    echo "==> Firmware: Secure Boot v2 sdkconfig & RSA-3072 signing check"
+    if grep -q '^CONFIG_SECURE_BOOT=y$' "$soft_cfg"; then
+        echo "ERROR: soft build must not enable CONFIG_SECURE_BOOT" >&2
+        return 1
+    fi
+    if grep -q '^CONFIG_SECURE_BOOT=y$' "$efuse_cfg"; then
+        echo "ERROR: efuse build must not enable CONFIG_SECURE_BOOT" >&2
+        return 1
+    fi
+    grep -q '^CONFIG_SECURE_BOOT=y$' "$lock_cfg"
+    grep -q '^CONFIG_SECURE_BOOT_V2_ENABLED=y$' "$lock_cfg"
+    grep -q '^# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set$' "$lock_cfg"
+    if grep -q '^CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=y$' "$lock_cfg"; then
+        echo "ERROR: lockdown build must not enable CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC" >&2
+        return 1
+    fi
+
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' RETURN
+    local key_pem="$tmp_dir/ephemeral-sb-rsa3072.pem"
+    local bl_signed="$tmp_dir/bootloader-signed.bin"
+    local app_signed="$tmp_dir/pico_openpgp-signed.bin"
+
+    espsecure generate-signing-key --version 2 --scheme rsa3072 "$key_pem"
+    espsecure sign-data --version 2 --keyfile "$key_pem" --output "$bl_signed" \
+        "$lock_dir/bootloader/bootloader.bin"
+    espsecure verify-signature --version 2 --keyfile "$key_pem" "$bl_signed"
+    espsecure sign-data --version 2 --keyfile "$key_pem" --output "$app_signed" \
+        "$lock_dir/pico_openpgp.bin"
+    espsecure verify-signature --version 2 --keyfile "$key_pem" "$app_signed"
+
+    local bl_size app_size
+    bl_size=$(stat -c '%s' "$bl_signed")
+    app_size=$(stat -c '%s' "$app_signed")
+    if (( bl_size > 0x10000 - 0x1000 )); then
+        echo "ERROR: signed bootloader ($bl_size B) exceeds 61440 B budget" >&2
+        return 1
+    fi
+    if (( app_size > 0x100000 )); then
+        echo "ERROR: signed app ($app_size B) exceeds 1048576 B OTA slot" >&2
+        return 1
+    fi
+    printf 'Secure Boot v2 CI sign/verify OK: bootloader-signed=%d/61440 B, app-signed=%d/1048576 B\n' \
+        "$bl_size" "$app_size"
+}
+
 run_firmware_build() {
     if [[ ! -d "$root/esp-idf/.git" ]]; then
         echo "ESP-IDF is not installed; firmware/build.sh will clone it (network required)."
@@ -136,6 +191,7 @@ run_firmware_build() {
     build_config soft "" 0
     build_config efuse "0" 0
     build_config lockdown "3" 1
+    verify_secure_boot_signing
 }
 
 run_firmware() {

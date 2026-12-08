@@ -52,4 +52,17 @@ for file in pqc_sign.c pqc_sign.h pqc_update.c pqc_update.h composite_sign.c com
     fi
     cp "$root/$file" "$dest"
 done
+mkdir -p "$source_tree/bootloader_components/pqcard_sb_guard"
+for file in CMakeLists.txt pqcard_sb_guard.c; do
+    src="$root/firmware/bootloader_components/pqcard_sb_guard/$file"
+    dest="$source_tree/bootloader_components/pqcard_sb_guard/$file"
+    if [[ -e "$dest" ]] && ! cmp -s "$src" "$dest"; then
+        if [[ "${PQCARD_FORCE_STAGE:-0}" != "1" ]]; then
+            echo "Staged source differs from $src at $dest" >&2
+            echo "Set PQCARD_FORCE_STAGE=1 to refresh the staged copy." >&2
+            exit 1
+        fi
+    fi
+    cp "$src" "$dest"
+done
 printf 'Prepared %s at %s\n' "$source_tree" "$revision"

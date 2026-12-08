@@ -94,8 +94,40 @@ index 3d002fb..8df9e17 100755
  CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
  CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+diff --git a/config/mbedtls_config.h b/config/mbedtls_config.h
+index f463a1c..d34ca01 100644
+--- a/config/mbedtls_config.h
++++ b/config/mbedtls_config.h
+@@ -1040,6 +1040,9 @@
+  * Uncomment this macro to disable the built-in platform entropy functions.
+  */
+ //#define MBEDTLS_NO_PLATFORM_ENTROPY
++#if defined(ENABLE_PQCARD) && defined(ESP_PLATFORM)
++#define MBEDTLS_NO_PLATFORM_ENTROPY
++#endif
+ 
+ /**
+  * \def MBEDTLS_ENTROPY_FORCE_SHA256
+@@ -2218,7 +2221,7 @@
+  *
+  * This module provides the CTR_DRBG AES random number generator.
+  */
+-#ifdef ENABLE_EMULATION
++#if defined(ENABLE_EMULATION) || (defined(ENABLE_PQCARD) && defined(ESP_PLATFORM))
+ #define MBEDTLS_CTR_DRBG_C
+ #endif
+ 
+@@ -2355,7 +2358,7 @@
+  *
+  * This module provides a generic entropy pool
+  */
+-#ifdef ENABLE_EMULATION
++#if defined(ENABLE_EMULATION) || (defined(ENABLE_PQCARD) && defined(ESP_PLATFORM))
+ #define MBEDTLS_ENTROPY_C
+ #endif
+ 
 diff --git a/picokeys_sdk_import.cmake b/picokeys_sdk_import.cmake
-index 365212e..869b591 100644
+index 365212e..e2729f0 100644
 --- a/picokeys_sdk_import.cmake
 +++ b/picokeys_sdk_import.cmake
 @@ -76,6 +76,13 @@ if(ESP_PLATFORM)
@@ -112,6 +144,20 @@ index 365212e..869b591 100644
      if (USB_ITF_HID)
          list(APPEND EXTRA_COMPONENT_DIRS
              pico-keys-sdk/config/esp32/components/tinycbor
+@@ -224,6 +231,13 @@ if(ENABLE_EDDSA)
+         ${CMAKE_CURRENT_LIST_DIR}/third-party/mbedtls/library/sha3.c
+     )
+ endif()
++if(ENABLE_PQCARD AND ESP_PLATFORM)
++    list(APPEND MBEDTLS_SOURCES
++        ${CMAKE_CURRENT_LIST_DIR}/third-party/mbedtls/library/ctr_drbg.c
++        ${CMAKE_CURRENT_LIST_DIR}/third-party/mbedtls/library/entropy.c
++        ${CMAKE_CURRENT_LIST_DIR}/third-party/mbedtls/library/entropy_poll.c
++    )
++endif()
+ 
+ if(ENABLE_PQC)
+     if(NOT ESP_PLATFORM)
 diff --git a/src/compat/esp_compat.h b/src/compat/esp_compat.h
 index a49016b..2523a4c 100644
 --- a/src/compat/esp_compat.h

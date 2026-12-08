@@ -9,6 +9,14 @@ build_dir="${BUILD_DIR:-$root/pico-openpgp/build}"
 if [[ "$build_dir" != /* ]]; then
     build_dir="$PWD/$build_dir"
 fi
+signing_key="${PQCARD_SIGNING_KEY:-}"
+if [[ -n "$signing_key" && "$signing_key" != /* ]]; then
+    signing_key="$PWD/$signing_key"
+fi
+if [[ -n "$signing_key" && ! -f "$signing_key" ]]; then
+    echo "ERROR: PQCARD_SIGNING_KEY file not found: $signing_key" >&2
+    exit 1
+fi
 export IDF_TOOLS_PATH="$root/.idf-tools"
 export PQCARD_FORCE_STAGE="${PQCARD_FORCE_STAGE:-0}"
 
@@ -48,7 +56,10 @@ if [[ "$lockdown" == "1" ]]; then
     if [[ -z "$hmac_key_id" ]]; then
         hmac_key_id=3
     fi
-    extra_cmake_args+=(-DPQCARD_LOCKDOWN=1)
+    extra_cmake_args+=(
+        -DPQCARD_LOCKDOWN=1
+        "-DSDKCONFIG_DEFAULTS=pico-keys-sdk/config/esp32/sdkconfig.defaults;$root/firmware/sdkconfig.lockdown"
+    )
 elif [[ "$lockdown" != "0" ]]; then
     echo "ERROR: PQCARD_LOCKDOWN must be 0 or 1 (got '$lockdown')" >&2
     exit 1
@@ -84,3 +95,25 @@ fi
 printf 'Size check OK: bootloader=%d/%d B (with 4 KB sig headroom), app=%d/%d B (with 4 KB sig headroom)\n' \
     "$((bootloader_size + sig_block_bytes))" "$max_bootloader_bytes" \
     "$((app_size + sig_block_bytes))" "$max_app_slot_bytes"
+
+if [[ -n "$signing_key" ]]; then
+    bootloader_signed="$build_dir/bootloader/bootloader-signed.bin"
+    app_signed="$build_dir/pico_openpgp-signed.bin"
+    espsecure.py sign_data --version 2 --keyfile "$signing_key" --output "$bootloader_signed" "$bootloader_bin"
+    espsecure.py verify_signature --version 2 --keyfile "$signing_key" "$bootloader_signed"
+    espsecure.py sign_data --version 2 --keyfile "$signing_key" --output "$app_signed" "$app_bin"
+    espsecure.py verify_signature --version 2 --keyfile "$signing_key" "$app_signed"
+    bootloader_signed_size=$(stat -c '%s' "$bootloader_signed")
+    app_signed_size=$(stat -c '%s' "$app_signed")
+    if (( bootloader_signed_size > max_bootloader_bytes )); then
+        echo "ERROR: bootloader-signed.bin ($bootloader_signed_size B) exceeds $max_bootloader_bytes B budget" >&2
+        exit 1
+    fi
+    if (( app_signed_size > max_app_slot_bytes )); then
+        echo "ERROR: pico_openpgp-signed.bin ($app_signed_size B) exceeds $max_app_slot_bytes B OTA slot size" >&2
+        exit 1
+    fi
+    printf 'Signed size check OK: bootloader-signed=%d/%d B, app-signed=%d/%d B\n' \
+        "$bootloader_signed_size" "$max_bootloader_bytes" \
+        "$app_signed_size" "$max_app_slot_bytes"
+fi

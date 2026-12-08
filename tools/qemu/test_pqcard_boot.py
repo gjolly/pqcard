@@ -3,7 +3,7 @@
 
 Verifies on the pinned ESP32-S2 QEMU emulator:
   1. Normal boot with BOOT released reaches real PQCARD firmware startup:
-     boot:0x4 (SPI_FLASH_BOOT) -> QIO flash -> Project name: pico_openpgp ->
+     boot:0x8 (SPI_FAST_FLASH_BOOT) -> QIO flash -> Project name: pico_openpgp ->
      USB VID:PID 0x2e8a:0x10ff -> TinyUSB Driver installed.
   2. Holding BOOT across QMP system_reset enters ROM download mode:
      boot:0x0 (DOWNLOAD(USB/UART0/1/SPI)) + waiting for download.
@@ -54,7 +54,7 @@ def main() -> int:
         # 1. Normal PQCARD boot with BOOT released
         ok, off, buf = wait_for_uart(session.uart_log, 0, b"TinyUSB Driver installed", args.timeout)
         required = (
-            b"boot:0x4 (SPI_FLASH_BOOT)",
+            b"boot:0x8 (SPI_FAST_FLASH_BOOT)",
             b"SPI Mode       : QIO",
             b"Project name:     pico_openpgp",
             b"0x2e8a",
@@ -78,7 +78,7 @@ def main() -> int:
         session._qmp.set_boot_button(False)
         session._qmp.system_reset()
         ok, off, buf = wait_for_uart(session.uart_log, off, b"TinyUSB Driver installed", args.timeout)
-        if not ok or b"boot:0x4 (SPI_FLASH_BOOT)" not in buf:
+        if not ok or b"boot:0x8 (SPI_FAST_FLASH_BOOT)" not in buf:
             raise AssertionError(f"Step 3 (return to PQCARD boot) failed; tail={buf[-400:]!r}")
         print("PASS step 3: BOOT released + reset -> PQCARD firmware booted again")
     finally:

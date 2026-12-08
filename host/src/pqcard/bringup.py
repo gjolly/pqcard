@@ -17,7 +17,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, TextIO, cast
+from typing import TYPE_CHECKING, Protocol, TextIO, cast
 
 from . import __version__, export, keyfile, keys, update
 from . import encoding as pqc
@@ -175,13 +175,11 @@ class LockdownArgs(Protocol):
     keys_path: Path
     identity: Path | None
     port: str
-    stage: Literal["phase1", "2a", "2b"]
     plan: bool
     confirm: bool
     serial: str | None
     confirm_phrase: str | None
-    build_dir: Path | None
-    flash_image: Path | None
+    build_dir: Path
     no_ccid_verify: bool
     port_timeout: float
     reconnect_timeout: float
@@ -1038,23 +1036,13 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument(
         "--encrypt",
         action="store_true",
-        help="reserved for Phase 3 flash-encrypted export (currently unsupported)",
+        help="also pre-encrypt all four artifacts with XTS-AES-256 flash_encryption_key.bin for UART0 recovery",
     )
     exp.add_argument("--force", action="store_true")
 
     lock = commands.add_parser(
         "lockdown",
-        help="plan or execute staged eFuse provisioning (phase1, 2a, 2b)",
-    )
-    lock.add_argument(
-        "--stage",
-        choices=("phase1", "2a", "2b"),
-        default="phase1",
-        help=(
-            "lockdown stage: 'phase1' (HMAC_UP + FE key), "
-            "'2a' (Secure Boot digest + revoke slots 1-2 + signed rehearsal, SECURE_BOOT_EN=0), "
-            "or '2b' (irreversible SECURE_BOOT_EN + SDM + JTAG disable)"
-        ),
+        help="plan or execute unified all-or-nothing lockdown (HMAC + Secure Boot v2 + Release Flash Encryption)",
     )
     lock.add_argument(
         "--keys",
@@ -1078,7 +1066,7 @@ def build_parser() -> argparse.ArgumentParser:
     lock_mode.add_argument(
         "--confirm",
         action="store_true",
-        help="irreversibly burn HMAC + FE eFuses, wipe part0, and flash firmware",
+        help="irreversibly burn HMAC + Secure Boot v2 + Release Flash Encryption eFuses, wipe part0, and flash pre-encrypted firmware",
     )
     lock.add_argument(
         "--serial",
@@ -1091,12 +1079,8 @@ def build_parser() -> argparse.ArgumentParser:
     lock.add_argument(
         "--build-dir",
         type=Path,
+        required=True,
         help="ESP-IDF PQCARD_LOCKDOWN=1 build directory containing flash_args",
-    )
-    lock.add_argument(
-        "--flash-image",
-        type=Path,
-        help="merged 4MB PQCARD_LOCKDOWN=1 flash image to write at 0x0",
     )
     lock.add_argument(
         "--no-ccid-verify",
@@ -1207,7 +1191,8 @@ def command_export(raw_args: object) -> int:
         encrypt=args.encrypt,
         force=args.force,
     )
-    print(f"Exported signed esptool artifacts to {artifacts.out_dir}")
+    mode = "signed + XTS-AES-256 pre-encrypted" if artifacts.encrypted else "signed"
+    print(f"Exported {mode} esptool artifacts to {artifacts.out_dir}")
     print(f"  bootloader : {artifacts.bootloader_signed.name}")
     print(f"  part table : {artifacts.partition_table.name}")
     print(f"  otadata    : {artifacts.ota_data_initial.name}")
@@ -1275,12 +1260,10 @@ def command_lockdown(raw_args: object) -> int:
         keys_path=args.keys_path,
         port=args.port,
         confirm=args.confirm,
-        stage=args.stage,
+        build_dir=args.build_dir,
         serial=args.serial,
         confirm_phrase=args.confirm_phrase,
         identity=args.identity,
-        build_dir=args.build_dir,
-        flash_image=args.flash_image,
         verify_ccid=not args.no_ccid_verify,
         reader_name=args.reader,
         port_timeout=args.port_timeout,
@@ -1296,7 +1279,7 @@ def command_lockdown(raw_args: object) -> int:
     if result.post_summary is not None:
         ps = result.post_summary
         bm = result.plan.block_map
-        print("\nPost-burn espefuse summary:")
+        print("\nPre-activation key block summary (verified before flashing):")
         for label, idx in (
             ("SB0", bm["secure_boot_digest"]),
             ("HMAC", bm["hmac_up"]),
@@ -1310,9 +1293,10 @@ def command_lockdown(raw_args: object) -> int:
                 f"purpose_wr_dis={not blk.purpose_writeable}"
             )
         print(
-            f"  SPI_BOOT_CRYPT_CNT={ps.crypt_cnt} (FE disabled) "
-            f"SECURE_BOOT_EN={int(ps.secure_boot_enabled)} "
-            f"REVOKE={tuple(int(v) for v in ps.sb_key_revoke)}"
+            f"  REVOKE={tuple(int(v) for v in ps.sb_key_revoke)} "
+            "(atomic activation batch subsequently burned SPI_BOOT_CRYPT_CNT=7, "
+            "SECURE_BOOT_EN=1, ENABLE_SECURITY_DOWNLOAD=1, HARD/SOFT_DIS_JTAG=1, "
+            "WR_DIS_RD_DIS=1)"
         )
     if result.ccid_status is not None:
         print("\nPost-reboot CCID status:")

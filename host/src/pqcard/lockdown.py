@@ -1,29 +1,36 @@
-"""Phase 1 and Phase 2 eFuse provisioning and lockdown workflow (``pqcard lockdown``).
+"""Unified all-or-nothing eFuse provisioning and lockdown (``pqcard lockdown``).
 
 Inspects the target ESP32-S2 via ``espefuse``, validates the owner's per-device
 :class:`~pqcard.keys.KeyBundle`, prints an explicit plan (``--plan``), and—only
 after ``--confirm``, device serial verification, and a typed confirmation
-phrase—executes one of three staged provisioning steps (``--stage``):
+phrase—executes the full all-or-nothing lockdown in a single ROM download
+session (supporting both virgin boards and already-Phase-1-locked boards):
 
-* ``phase1`` (default): burns ``BLOCK_KEY3`` (fresh random 32-byte ``HMAC_UP``,
-  rd/wr/purpose protected) and ``BLOCK_KEY1``/``BLOCK_KEY2`` (the bundle's
-  64-byte XTS-AES-256 FE key, rd/wr/purpose protected, keeping
-  ``SPI_BOOT_CRYPT_CNT == 0``), wipes ``part0``, and flashes the lockdown
-  firmware.
-* ``2a`` (Phase 2a — Secure Boot digest + signed firmware rehearsal): supports
-  both already-Phase-1-locked boards and virgin boards. Burns ``BLOCK_KEY0``
-  (``SECURE_BOOT_DIGEST0``, write-protected, readable) from the bundle's
-  RSA-3072 signing key, revokes unused digest slots 1 and 2
-  (``SECURE_BOOT_KEY_REVOKE1=1``, ``SECURE_BOOT_KEY_REVOKE2=1``), and flashes
-  the RSA-3072-signed ``PQCARD_LOCKDOWN=1`` firmware while keeping
-  ``SECURE_BOOT_EN == 0`` and ``SPI_BOOT_CRYPT_CNT == 0`` so the pre-gate can
-  be verified before locking out USB ROM download.
-* ``2b`` (Phase 2b — irreversible Secure Boot enablement): requires Stage 2a to
-  be complete, then burns ``DIS_BOOT_REMAP``, ``DIS_LEGACY_SPI_BOOT``,
-  ``HARD_DIS_JTAG``, ``SOFT_DIS_JTAG``, ``ENABLE_SECURITY_DOWNLOAD``,
-  ``SECURE_BOOT_EN``, and write-protects ``RD_DIS`` in a single atomic
-  ``espefuse`` batch (never burning ``DIS_DOWNLOAD_MODE`` or enabling Flash
-  Encryption), and verifies the booted device over CCID via ``pqcard status``.
+1. Signs (or verifies) ``bootloader.bin`` and ``pico_openpgp.bin`` with the
+   bundle's RSA-3072 Secure Boot v2 key, checks size budgets, and pre-encrypts
+   all four flash artifacts (``0x1000``, ``0x10000``, ``0x18000``, ``0x20000``)
+   with the bundle's 64-byte XTS-AES-256 ``flash_encryption_key.bin`` (with
+   round-trip verification) *before* burning any eFuses.
+2. Burns any unprovisioned Phase 1 keys: ``BLOCK_KEY3`` (fresh random 32-byte
+   ``HMAC_UP``) and ``BLOCK_KEY1``/``BLOCK_KEY2`` (``XTS_AES_256_KEY_1/2``),
+   all read/write/purpose protected.
+3. Burns ``BLOCK_KEY0`` (``SECURE_BOOT_DIGEST0``, write/purpose protected,
+   readable) and revokes unused digest slots 1 and 2
+   (``SECURE_BOOT_KEY_REVOKE1=1``, ``SECURE_BOOT_KEY_REVOKE2=1``).
+4. Erases ``part0`` (``0x200000``, 1 MiB) — required even on already-Phase-1-
+   locked boards so old plaintext ``part0`` sectors are not read as garbage
+   ciphertext once Flash Encryption is active.
+5. Flashes the four signed + pre-encrypted artifacts with ``esptool write-flash``
+   (keeping the board in ROM download mode via ``--after no-reset``).
+6. Burns all security activation eFuses in one atomic ``espefuse`` batch:
+   ``DIS_BOOT_REMAP=1``, ``DIS_LEGACY_SPI_BOOT=1``, ``DIS_DOWNLOAD_ICACHE=1``,
+   ``DIS_DOWNLOAD_DCACHE=1``, ``DIS_DOWNLOAD_MANUAL_ENCRYPT=1``,
+   ``HARD_DIS_JTAG=1``, ``SOFT_DIS_JTAG=1``, ``ENABLE_SECURITY_DOWNLOAD=1``,
+   ``SPI_BOOT_CRYPT_CNT=7`` (permanent Release Flash Encryption ON),
+   ``SECURE_BOOT_EN=1``, and ``write-protect-efuse RD_DIS`` (never burning
+   ``DIS_DOWNLOAD_MODE``).
+7. Prompts for ``RST`` and verifies post-lockdown state over CCID
+   (``pqcard status``).
 """
 
 from __future__ import annotations
@@ -37,12 +44,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TextIO, cast
+from typing import TYPE_CHECKING, TextIO, cast
 
-from . import bringup, keys, update
+from . import bringup, export, keys, update
 from .transport import CardUnavailable, open_card
 
 if TYPE_CHECKING:
@@ -51,16 +57,23 @@ if TYPE_CHECKING:
 PART0_OFFSET = 0x200000
 PART0_SIZE = 0x100000
 CONFIRM_PHRASE_PREFIX = "LOCKDOWN"
-LockdownStage = Literal["phase1", "2a", "2b"]
-VALID_STAGES: tuple[LockdownStage, ...] = ("phase1", "2a", "2b")
 
-_STAGE_CONFIRM_PREFIX: dict[LockdownStage, str] = {
-    "phase1": "LOCKDOWN",
-    "2a": "LOCKDOWN-2A",
-    "2b": "LOCKDOWN-2B",
-}
-
-_SBV2_SIGNED_OFFSETS = frozenset({0x1000, 0x20000, 0x300000})
+_SBV2_SIGNED_OFFSETS = frozenset({export.BOOTLOADER_OFFSET, export.APP_OTA0_OFFSET})
+_REQUIRED_FLASH_OFFSETS = frozenset(
+    {
+        export.BOOTLOADER_OFFSET,
+        export.PARTITION_TABLE_OFFSET,
+        export.OTADATA_OFFSET,
+        export.APP_OTA0_OFFSET,
+    }
+)
+_REQUIRED_LOCKDOWN_SDKCONFIG = (
+    "CONFIG_SECURE_BOOT=y",
+    "CONFIG_SECURE_BOOT_V2_ENABLED=y",
+    "CONFIG_SECURE_FLASH_ENC_ENABLED=y",
+    "CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y",
+    "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y",
+)
 _SBV2_SIG_SECTOR_SIZE = 4096
 _SBV2_SIG_MAGIC = 0xE7
 _SBV2_SIG_VERSION = 0x02
@@ -127,13 +140,12 @@ class EfuseSummary:
 
 @dataclass(frozen=True)
 class FlashSpec:
-    """Firmware artifacts to flash after burning eFuses."""
+    """Firmware artifacts to sign, pre-encrypt, and flash during lockdown."""
 
     flash_pairs: tuple[tuple[str, Path], ...]
     flash_mode: str = "dio"
     flash_size: str = "4MB"
     flash_freq: str = "80m"
-    requires_sb_signing: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,13 +155,9 @@ class LockdownPlan:
     bundle_serial: str
     block_map: keys.BlockMapMeta
     summary: EfuseSummary
-    flash_spec: FlashSpec | None
-    stage: LockdownStage = "phase1"
+    flash_spec: FlashSpec
     burn_phase1_keys: bool = True
     erase_part0: bool = True
-    burn_secure_boot_digest: bool = False
-    revoke_unused_sb_digests: bool = False
-    enable_secure_boot: bool = False
 
 
 @dataclass(frozen=True)
@@ -279,22 +287,8 @@ def parse_espefuse_summary(data: dict[str, object]) -> EfuseSummary:
     )
 
 
-def resolve_flash_spec(
-    *,
-    build_dir: Path | None = None,
-    flash_image: Path | None = None,
-) -> FlashSpec | None:
-    """Resolve firmware images to flash from ``--build-dir`` or ``--flash-image``."""
-    if build_dir is not None and flash_image is not None:
-        raise ValueError("specify at most one of --build-dir or --flash-image")
-    if flash_image is not None:
-        resolved = flash_image.resolve()
-        if not resolved.is_file():
-            raise ValueError(f"flash image not found: {resolved}")
-        return FlashSpec(flash_pairs=(("0x0", resolved),))
-    if build_dir is None:
-        return None
-
+def resolve_flash_spec(*, build_dir: Path) -> FlashSpec:
+    """Resolve and validate ``PQCARD_LOCKDOWN=1`` firmware images from ``build_dir``."""
     resolved_dir = build_dir.resolve()
     flash_args_path = resolved_dir / "flash_args"
     if not flash_args_path.is_file():
@@ -305,16 +299,17 @@ def resolve_flash_spec(
     flash_size = "4MB"
     flash_freq = "80m"
     pairs: list[tuple[str, Path]] = []
+    seen_offsets: set[int] = set()
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok == "--flash_mode" and i + 1 < len(tokens):
+        if tok in {"--flash_mode", "--flash-mode"} and i + 1 < len(tokens):
             flash_mode = tokens[i + 1]
             i += 2
-        elif tok == "--flash_size" and i + 1 < len(tokens):
+        elif tok in {"--flash_size", "--flash-size"} and i + 1 < len(tokens):
             flash_size = tokens[i + 1]
             i += 2
-        elif tok == "--flash_freq" and i + 1 < len(tokens):
+        elif tok in {"--flash_freq", "--flash-freq"} and i + 1 < len(tokens):
             flash_freq = tokens[i + 1]
             i += 2
         elif tok.startswith("0x") and i + 1 < len(tokens):
@@ -323,23 +318,37 @@ def resolve_flash_spec(
                 raise ValueError(
                     f"firmware image referenced by flash_args missing: {img_path}"
                 )
+            seen_offsets.add(int(tok, 16))
             pairs.append((tok, img_path))
             i += 2
         else:
             i += 1
+
     if not pairs:
         raise ValueError(f"no flash offset/file pairs found in {flash_args_path}")
+    missing_offsets = sorted(_REQUIRED_FLASH_OFFSETS - seen_offsets)
+    if missing_offsets:
+        missing_str = ", ".join(f"0x{off:x}" for off in missing_offsets)
+        raise ValueError(
+            f"flash_args in {resolved_dir} is missing required lockdown offsets: "
+            f"{missing_str}"
+        )
+
     sdkconfig_path = resolved_dir / "sdkconfig"
-    requires_sb_signing = False
     if sdkconfig_path.is_file():
-        sdkconfig_lines = sdkconfig_path.read_text(encoding="utf-8").splitlines()
-        requires_sb_signing = "CONFIG_SECURE_BOOT_V2_ENABLED=y" in sdkconfig_lines
+        sdkconfig_lines = set(sdkconfig_path.read_text(encoding="utf-8").splitlines())
+        for req in _REQUIRED_LOCKDOWN_SDKCONFIG:
+            if req not in sdkconfig_lines:
+                raise ValueError(
+                    f"refusing lockdown with non-lockdown firmware in {resolved_dir}: "
+                    f"sdkconfig missing {req}"
+                )
+
     return FlashSpec(
         flash_pairs=tuple(pairs),
         flash_mode=flash_mode,
         flash_size=flash_size,
         flash_freq=flash_freq,
-        requires_sb_signing=requires_sb_signing,
     )
 
 
@@ -357,38 +366,82 @@ def _has_sbv2_signature_block(image_path: Path) -> bool:
     )
 
 
-def _prepare_signed_flash_spec(
+def _pad_to_16(data: bytes) -> bytes:
+    rem = len(data) % 16
+    if rem == 0:
+        return data
+    return data + (b"\xff" * (16 - rem))
+
+
+def _prepare_signed_and_encrypted_flash_spec(
     flash_spec: FlashSpec,
     bundle: keys.KeyBundle,
     tmp_dir: Path,
-    *,
-    force_sign: bool = False,
 ) -> FlashSpec:
-    """Sign (or verify) bootloader/app images in ``flash_spec`` for Secure Boot v2."""
-    if not (flash_spec.requires_sb_signing or force_sign):
-        return flash_spec
-    signed_pairs: list[tuple[str, Path]] = []
+    """RSA-3072 sign/verify and XTS-AES-256 pre-encrypt all images in ``flash_spec``."""
+    encrypted_pairs: list[tuple[str, Path]] = []
     for offset_str, img_path in flash_spec.flash_pairs:
         offset_val = int(offset_str, 16)
+        plain_path = img_path
         if offset_val in _SBV2_SIGNED_OFFSETS:
             if _has_sbv2_signature_block(img_path):
                 update.verify_rsa_secure_boot_v2(img_path, bundle.secure_boot_key)
-                signed_pairs.append((offset_str, img_path))
+                plain_path = img_path
             else:
                 signed_out = tmp_dir / f"{offset_str}-{img_path.stem}-signed.bin"
                 update.sign_rsa_secure_boot_v2(
                     img_path, bundle.secure_boot_key, signed_out
                 )
                 update.verify_rsa_secure_boot_v2(signed_out, bundle.secure_boot_key)
-                signed_pairs.append((offset_str, signed_out))
+                plain_path = signed_out
+
+            signed_size = plain_path.stat().st_size
+            if (
+                offset_val == export.BOOTLOADER_OFFSET
+                and signed_size > export.MAX_SIGNED_BOOTLOADER_SIZE
+            ):
+                raise ValueError(
+                    f"signed bootloader ({signed_size} B) exceeds "
+                    f"{export.MAX_SIGNED_BOOTLOADER_SIZE} B budget before 0x10000"
+                )
+            if (
+                offset_val == export.APP_OTA0_OFFSET
+                and signed_size > export.MAX_SIGNED_APP_SIZE
+            ):
+                raise ValueError(
+                    f"signed app ({signed_size} B) exceeds "
+                    f"{export.MAX_SIGNED_APP_SIZE} B OTA slot"
+                )
+
+        raw = plain_path.read_bytes()
+        padded = _pad_to_16(raw)
+        if len(padded) != len(raw):
+            padded_path = tmp_dir / f"{offset_str}-{plain_path.stem}-padded.bin"
+            padded_path.write_bytes(padded)
+            src_path = padded_path
         else:
-            signed_pairs.append((offset_str, img_path))
+            src_path = plain_path
+
+        enc_out = tmp_dir / f"{offset_str}-{plain_path.stem}.enc.bin"
+        update.encrypt_flash_data_xts_aes256(
+            src_path, bundle.flash_encryption_key, offset_val, enc_out
+        )
+        verify_out = tmp_dir / f"{offset_str}-{plain_path.stem}.verify.bin"
+        update.decrypt_flash_data_xts_aes256(
+            enc_out, bundle.flash_encryption_key, offset_val, verify_out
+        )
+        if verify_out.read_bytes() != padded:
+            raise ValueError(
+                f"XTS-AES-256 round-trip verification failed for {plain_path.name} "
+                f"at {offset_str}"
+            )
+        encrypted_pairs.append((offset_str, enc_out))
+
     return FlashSpec(
-        flash_pairs=tuple(signed_pairs),
+        flash_pairs=tuple(encrypted_pairs),
         flash_mode=flash_spec.flash_mode,
         flash_size=flash_spec.flash_size,
         flash_freq=flash_spec.flash_freq,
-        requires_sb_signing=flash_spec.requires_sb_signing,
     )
 
 
@@ -419,16 +472,13 @@ def validate_lockdown_preconditions(
     summary: EfuseSummary,
     *,
     expected_serial: str | None = None,
-    stage: LockdownStage = "phase1",
 ) -> bool:
     """Validate device eFuse state and key bundle before burning anything.
 
     Returns ``True`` when Phase 1 HMAC + FE eFuses should be burned (virgin
-    board), or ``False`` when Phase 1 eFuses are already locked (Stage 2a/2b on
-    an already-Phase-1-locked board).
+    board), or ``False`` when Phase 1 eFuses are already locked
+    (already-Phase-1-locked board upgrading to unified SBv2 + FE lockdown).
     """
-    if stage not in VALID_STAGES:
-        raise ValueError(f"unsupported lockdown stage: {stage!r}")
     if bundle.chip != "esp32s2":
         raise ValueError(
             f"unsupported chip in key bundle: {bundle.chip!r} (expected 'esp32s2')"
@@ -453,7 +503,7 @@ def validate_lockdown_preconditions(
         state = "odd/enabled" if summary.flash_encryption_enabled else "non-zero"
         raise ValueError(
             f"refusing lockdown: SPI_BOOT_CRYPT_CNT is {summary.crypt_cnt} ({state}); "
-            "expected 0 (flash encryption must remain disabled)"
+            "expected 0 (device must not already have flash encryption enabled)"
         )
     if summary.secure_boot_enabled:
         raise ValueError(
@@ -472,96 +522,52 @@ def validate_lockdown_preconditions(
             f"invalid flash_encryption_key.bin length {len(fe_key)} "
             f"(expected {keys.FE_KEY_SIZE})"
         )
-
-    sb_idx = block_map["secure_boot_digest"]
-    sb_blk = summary.blocks.get(sb_idx)
-    if sb_blk is None:
-        raise ValueError(f"missing eFuse block state for BLOCK_KEY{sb_idx}")
-
-    all_virgin, all_locked = _phase1_blocks_state(summary, block_map)
-
-    if stage == "phase1":
-        if not all_virgin:
-            for role, idx in (
-                ("HMAC_UP", block_map["hmac_up"]),
-                ("XTS_AES_256_KEY_1", block_map["flash_encryption_key_1"]),
-                ("XTS_AES_256_KEY_2", block_map["flash_encryption_key_2"]),
-            ):
-                blk = summary.blocks[idx]
-                if not blk.is_virgin:
-                    raise ValueError(
-                        f"refusing lockdown: {blk.name} (target for {role}) is not virgin "
-                        f"(purpose={blk.purpose}, readable={blk.readable}, "
-                        f"writeable={blk.writeable}, purpose_writeable={blk.purpose_writeable}, "
-                        f"is_zero={blk.is_zero})"
-                    )
-        return True
-
     if not bundle.secure_boot_key.is_file():
         raise ValueError(
             f"secure boot signing key missing from bundle: {bundle.secure_boot_key}"
         )
 
-    if stage == "2a":
-        if not (all_virgin or all_locked):
-            raise ValueError(
-                "refusing Stage 2a lockdown: Phase 1 blocks (BLOCK_KEY1..3) are "
-                "partially provisioned; expected either all virgin or all locked"
-            )
-        if not sb_blk.is_virgin:
-            raise ValueError(
-                f"refusing Stage 2a lockdown: {sb_blk.name} (target for SECURE_BOOT_DIGEST0) "
-                f"is not virgin (purpose={sb_blk.purpose}, readable={sb_blk.readable}, "
-                f"writeable={sb_blk.writeable}, purpose_writeable={sb_blk.purpose_writeable}, "
-                f"is_zero={sb_blk.is_zero})"
-            )
-        if summary.sb_key_revoke[0]:
-            raise ValueError(
-                "refusing Stage 2a lockdown: SECURE_BOOT_KEY_REVOKE0 is already 1"
-            )
-        return all_virgin
+    sb_idx = block_map["secure_boot_digest"]
+    sb_blk = summary.blocks.get(sb_idx)
+    if sb_blk is None:
+        raise ValueError(f"missing eFuse block state for BLOCK_KEY{sb_idx}")
+    if not sb_blk.is_virgin:
+        raise ValueError(
+            f"refusing lockdown: {sb_blk.name} (target for SECURE_BOOT_DIGEST0) "
+            f"is not virgin (purpose={sb_blk.purpose}, readable={sb_blk.readable}, "
+            f"writeable={sb_blk.writeable}, purpose_writeable={sb_blk.purpose_writeable}, "
+            f"is_zero={sb_blk.is_zero})"
+        )
+    if summary.sb_key_revoke[0]:
+        raise ValueError("refusing lockdown: SECURE_BOOT_KEY_REVOKE0 is already 1")
 
-    # Stage 2b requires Stage 2a to be complete.
-    if not all_locked:
+    all_virgin, all_locked = _phase1_blocks_state(summary, block_map)
+    if not (all_virgin or all_locked):
         raise ValueError(
-            "refusing Stage 2b lockdown: Phase 1 HMAC_UP / FE eFuses are not locked; "
-            "run Stage 2a first"
+            "refusing lockdown: Phase 1 blocks (BLOCK_KEY1..3) are partially "
+            "provisioned; expected either all virgin or all locked"
         )
-    if not sb_blk.is_locked_digest("SECURE_BOOT_DIGEST0"):
-        raise ValueError(
-            f"refusing Stage 2b lockdown: {sb_blk.name} is not a locked "
-            f"SECURE_BOOT_DIGEST0 (purpose={sb_blk.purpose}, readable={sb_blk.readable}, "
-            f"writeable={sb_blk.writeable}, purpose_writeable={sb_blk.purpose_writeable}); "
-            "run Stage 2a first"
-        )
-    if summary.sb_key_revoke != (False, True, True):
-        raise ValueError(
-            "refusing Stage 2b lockdown: expected SECURE_BOOT_KEY_REVOKE0=0 and "
-            "SECURE_BOOT_KEY_REVOKE1=1, SECURE_BOOT_KEY_REVOKE2=1 "
-            f"(got {summary.sb_key_revoke}); run Stage 2a first"
-        )
-    return False
+    return all_virgin
 
 
 def format_lockdown_plan(plan: LockdownPlan) -> str:
     bm = plan.block_map
-    if plan.stage == "phase1":
-        title = "PQCARD Phase 1 Lockdown Plan (HMAC eFuse root + reserved FE key)"
-    elif plan.stage == "2a":
-        title = (
-            "PQCARD Phase 2a Lockdown Plan (Secure Boot v2 digest + signed rehearsal)"
-        )
-    else:
-        title = "PQCARD Phase 2b Lockdown Plan (IRREVERSIBLE Secure Boot v2 enablement)"
+    title = (
+        "PQCARD Unified Lockdown Plan "
+        "(HMAC + Secure Boot v2 + Release XTS-AES-256 Flash Encryption)"
+    )
+    board_state = (
+        "virgin" if plan.burn_phase1_keys else "Phase-1-locked (BLOCK_KEY1..3 locked)"
+    )
     lines = [
         title,
         "=" * len(title),
-        f"Stage         : {plan.stage}",
         f"Chip          : {plan.chip}",
         f"Device MAC    : {plan.device_mac}",
         f"Bundle serial : {plan.bundle_serial}",
-        f"CRYPT_CNT     : {plan.summary.crypt_cnt} (flash encryption stays DISABLED)",
-        f"SECURE_BOOT   : {'enabled' if plan.summary.secure_boot_enabled else 'disabled'}",
+        f"Board state   : {board_state}",
+        f"CRYPT_CNT     : {plan.summary.crypt_cnt} -> 7 (Release XTS-AES-256 FE enabled)",
+        f"SECURE_BOOT   : {'enabled' if plan.summary.secure_boot_enabled else 'disabled'} -> enabled (RSA-3072 v2)",
         "",
         "Planned irreversible eFuse burns:",
     ]
@@ -582,58 +588,49 @@ def format_lockdown_plan(plan: LockdownPlan) -> str:
             "already locked; untouched)"
         )
 
-    if plan.stage == "phase1":
-        lines.append(
-            f"  {step}. BLOCK_KEY{bm['secure_boot_digest']} <- untouched (reserved for SECURE_BOOT_DIGEST0 in Stage 2a)"
-        )
-        step += 1
-    elif plan.stage == "2a":
-        lines.extend(
-            [
-                f"  {step}. BLOCK_KEY{bm['secure_boot_digest']} <- RSA-3072 public-key digest (SECURE_BOOT_DIGEST0, wr/purpose protected, readable)",
-                f"  {step + 1}. SECURE_BOOT_KEY_REVOKE1=1, SECURE_BOOT_KEY_REVOKE2=1 (revoke unused digest slots 1 & 2)",
-                "  (SECURE_BOOT_EN stays 0 so pre-gate verification can run before disabling ROM USB download)",
-            ]
-        )
-        step += 2
-    else:
-        lines.extend(
-            [
-                f"  {step}. DIS_BOOT_REMAP=1, DIS_LEGACY_SPI_BOOT=1, HARD_DIS_JTAG=1, SOFT_DIS_JTAG=1",
-                f"  {step + 1}. ENABLE_SECURITY_DOWNLOAD=1, SECURE_BOOT_EN=1, write-protect RD_DIS (single atomic batch)",
-                "  WARNING: SECURE_BOOT_EN=1 permanently disables ESP32-S2 ROM USB download!",
-                "           On LOLIN S2 Mini (no exposed UART0), CCID `pqcard update` is the only remaining update path.",
-                "           DIS_DOWNLOAD_MODE is NOT burned; SPI_BOOT_CRYPT_CNT remains 0.",
-            ]
-        )
-        step += 2
+    lines.extend(
+        [
+            f"  {step}. BLOCK_KEY{bm['secure_boot_digest']} <- RSA-3072 public-key digest (SECURE_BOOT_DIGEST0, wr/purpose protected, readable)",
+            f"  {step + 1}. SECURE_BOOT_KEY_REVOKE1=1, SECURE_BOOT_KEY_REVOKE2=1 (revoke unused digest slots 1 & 2)",
+        ]
+    )
+    step += 2
 
     lines.append("")
-    lines.append("Planned flash / verification operations:")
-    if plan.erase_part0:
-        lines.append(
-            f"  {step}. esptool erase-region 0x{PART0_OFFSET:x} 0x{PART0_SIZE:x} (wipe part0 software-rooted storage)"
-        )
-        step += 1
-    if plan.flash_spec is not None:
-        offsets = ", ".join(
-            f"{off}={path.name}" for off, path in plan.flash_spec.flash_pairs
-        )
-        sign_note = (
-            " (auto-signed with bundle RSA-3072 key)"
-            if (plan.flash_spec.requires_sb_signing or plan.stage == "2a")
-            else ""
-        )
-        lines.append(
-            f"  {step}. esptool write-flash ({offsets}){sign_note} + hard-reset"
-        )
-        step += 1
-    elif plan.stage != "2b":
-        lines.append(
-            f"  {step}. (no firmware image specified; skipping esptool write-flash)"
-        )
-        step += 1
-    lines.append(f"  {step}. Verify post-lockdown state over CCID (pqcard status)")
+    lines.append("Planned flash / activation / verification operations:")
+    lines.append(
+        f"  {step}. Sign bootloader & app (RSA-3072), verify signatures, and pre-encrypt all 4 images (XTS-AES-256)"
+    )
+    step += 1
+    lines.append(
+        f"  {step}. esptool erase-region 0x{PART0_OFFSET:x} 0x{PART0_SIZE:x} (wipe part0 so no plaintext sectors remain under FE)"
+    )
+    step += 1
+    offsets = ", ".join(
+        f"{off}={path.name}" for off, path in plan.flash_spec.flash_pairs
+    )
+    lines.append(
+        f"  {step}. esptool write-flash ({offsets}) [signed + XTS-AES-256 pre-encrypted, --after no-reset]"
+    )
+    step += 1
+    lines.extend(
+        [
+            (
+                f"  {step}. Atomic security activation batch: DIS_BOOT_REMAP=1, DIS_LEGACY_SPI_BOOT=1, "
+                "DIS_DOWNLOAD_ICACHE=1, DIS_DOWNLOAD_DCACHE=1, DIS_DOWNLOAD_MANUAL_ENCRYPT=1, "
+                "HARD_DIS_JTAG=1, SOFT_DIS_JTAG=1, ENABLE_SECURITY_DOWNLOAD=1, "
+                "SPI_BOOT_CRYPT_CNT=7, SECURE_BOOT_EN=1, write-protect RD_DIS"
+            ),
+            "  WARNING: SECURE_BOOT_EN=1 permanently disables ESP32-S2 ROM USB download!",
+            "           SPI_BOOT_CRYPT_CNT=7 permanently enables Release XTS-AES-256 Flash Encryption!",
+            "           On LOLIN S2 Mini (no exposed UART0), CCID `pqcard update` is the only remaining update path.",
+            "           DIS_DOWNLOAD_MODE is NOT burned (UART0 SDM recovery remains available if UART0 is wired).",
+        ]
+    )
+    step += 1
+    lines.append(
+        f"  {step}. Prompt for RST and verify post-lockdown state over CCID (pqcard status)"
+    )
     return "\n".join(lines)
 
 
@@ -708,19 +705,17 @@ def read_efuse_summary(
     return parse_espefuse_summary(cast("dict[str, object]", raw))
 
 
-def expected_confirm_phrase(device_mac: str, *, stage: LockdownStage = "phase1") -> str:
-    prefix = _STAGE_CONFIRM_PREFIX[stage]
-    return f"{prefix} {device_mac}"
+def expected_confirm_phrase(device_mac: str) -> str:
+    return f"{CONFIRM_PHRASE_PREFIX} {device_mac}"
 
 
 def require_typed_confirmation(
     device_mac: str,
     *,
-    stage: LockdownStage = "phase1",
     confirm_phrase: str | None = None,
     input_fn: Callable[[str], str] = input,
 ) -> None:
-    expected = expected_confirm_phrase(device_mac, stage=stage)
+    expected = expected_confirm_phrase(device_mac)
     if confirm_phrase is not None:
         if confirm_phrase.strip() != expected:
             raise ValueError(f"confirmation phrase mismatch: expected {expected!r}")
@@ -730,12 +725,11 @@ def require_typed_confirmation(
             f"refusing irreversible eFuse burn in non-interactive session; "
             f"pass --confirm-phrase {expected!r}"
         )
-    extra_warning = ""
-    if stage == "2b":
-        extra_warning = "WARNING: SECURE_BOOT_EN=1 permanently disables ESP32-S2 USB ROM download!\n"
     typed = input_fn(
-        f"{extra_warning}"
-        f"This will IRREVERSIBLY burn eFuses on {device_mac} (stage={stage}).\n"
+        "WARNING: This will IRREVERSIBLY enable HMAC, Secure Boot v2 "
+        "(SECURE_BOOT_EN=1), and Release XTS-AES-256 Flash Encryption "
+        "(SPI_BOOT_CRYPT_CNT=7) on "
+        f"{device_mac}, wiping part0 and permanently disabling USB ROM download!\n"
         f"Type {expected!r} to continue: "
     )
     if typed.strip() != expected:
@@ -770,17 +764,47 @@ def _wait_for_ccid_status(
     raise ValueError(f"timed out waiting for CCID status after lockdown ({last_error})")
 
 
+def verify_post_lockdown_ccid_status(status: bringup.StatusInfo) -> None:
+    """Assert that post-reboot CCID status confirms full SBv2 + FE lockdown."""
+    sec = status.security
+    if sec is None:
+        raise ValueError("post-lockdown CCID status missing security extension")
+    if not sec.lockdown_build:
+        raise ValueError(
+            f"expected lockdown build after lockdown, got build={sec.build_flavor}"
+        )
+    if sec.crypt_cnt != 7 or not sec.flash_encryption_enabled:
+        raise ValueError(
+            f"expected SPI_BOOT_CRYPT_CNT=7 (enabled), got crypt_cnt={sec.crypt_cnt}"
+        )
+    if not sec.secure_boot_enabled:
+        raise ValueError("expected secure_boot=enabled after lockdown")
+    if sec.sb_digest_present != (True, False, False) or sec.sb_digest_revoked != (
+        False,
+        True,
+        True,
+    ):
+        raise ValueError(
+            "unexpected Secure Boot digest state after lockdown: "
+            f"present={sec.sb_digest_present}, revoked={sec.sb_digest_revoked}"
+        )
+    if not sec.security_download_enabled:
+        raise ValueError("expected secure_download=enabled after lockdown")
+    if not (sec.hard_dis_jtag and sec.soft_dis_jtag):
+        raise ValueError(
+            f"expected jtag=hard+soft-disabled after lockdown, got {sec.jtag_state}"
+        )
+
+
 def execute_lockdown(
     *,
     keys_path: Path,
     port: str,
     confirm: bool,
-    stage: LockdownStage = "phase1",
+    build_dir: Path,
     serial: str | None = None,
     confirm_phrase: str | None = None,
     identity: Path | None = None,
-    build_dir: Path | None = None,
-    flash_image: Path | None = None,
     verify_ccid: bool = True,
     reader_name: str | None = None,
     port_timeout: float = 15.0,
@@ -793,15 +817,8 @@ def execute_lockdown(
     ccid_status_fn: Callable[[], bringup.StatusInfo] | None = None,
     progress_fn: Callable[[str], None] | None = None,
 ) -> LockdownResult:
-    """Inspect, validate, plan, and (when ``confirm=True``) execute lockdown."""
-    if stage not in VALID_STAGES:
-        raise ValueError(f"unsupported lockdown stage: {stage!r}")
-    flash_spec = resolve_flash_spec(build_dir=build_dir, flash_image=flash_image)
-    if stage == "2b" and flash_spec is not None:
-        raise ValueError(
-            "Stage 2b does not flash firmware; flash and rehearse the signed "
-            "image in Stage 2a first"
-        )
+    """Inspect, validate, plan, and (when ``confirm=True``) execute unified lockdown."""
+    flash_spec = resolve_flash_spec(build_dir=build_dir)
     if confirm and serial is None:
         raise ValueError("--confirm requires --serial <DEVICE_MAC>")
 
@@ -819,7 +836,7 @@ def execute_lockdown(
     with keys.open_key_bundle(keys_path, identity=identity) as bundle:
         summary = read_efuse_summary(port, runner=runner)
         burn_phase1 = validate_lockdown_preconditions(
-            bundle, summary, expected_serial=serial, stage=stage
+            bundle, summary, expected_serial=serial
         )
         plan = LockdownPlan(
             chip=bundle.chip,
@@ -828,39 +845,43 @@ def execute_lockdown(
             block_map=bundle.metadata["block_map"],
             summary=summary,
             flash_spec=flash_spec,
-            stage=stage,
             burn_phase1_keys=burn_phase1,
-            erase_part0=burn_phase1,
-            burn_secure_boot_digest=(stage == "2a"),
-            revoke_unused_sb_digests=(stage == "2a"),
-            enable_secure_boot=(stage == "2b"),
+            erase_part0=True,
         )
         if not confirm:
             return LockdownResult(plan=plan, post_summary=None, ccid_status=None)
 
         require_typed_confirmation(
             summary.mac,
-            stage=stage,
             confirm_phrase=confirm_phrase,
             input_fn=input_fn,
         )
 
-        # Wait for ESP32-S2 ROM USB CDC-ACM re-enumeration after summary closed port.
-        port_wait(port)
-
         bm = plan.block_map
         post_summary: EfuseSummary | None = None
 
-        if plan.burn_phase1_keys:
-            fe_key = bundle.flash_encryption_key.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="pqcard-lockdown-") as tmp:
+            os.chmod(tmp, 0o700)
+            tmp_dir = Path(tmp)
+
             _emit(
-                f"Burning Phase 1 eFuses: BLOCK_KEY{bm['hmac_up']} (HMAC_UP), "
-                f"BLOCK_KEY{bm['flash_encryption_key_1']}/"
-                f"BLOCK_KEY{bm['flash_encryption_key_2']} (XTS_AES_256_KEY_1/2)..."
+                "Signing/verifying firmware (RSA-3072) and pre-encrypting "
+                "all 4 images (XTS-AES-256) before burning any eFuses..."
             )
-            with tempfile.TemporaryDirectory(prefix="pqcard-burn-") as tmp:
-                os.chmod(tmp, 0o700)
-                tmp_dir = Path(tmp)
+            encrypted_spec = _prepare_signed_and_encrypted_flash_spec(
+                flash_spec, bundle, tmp_dir
+            )
+
+            # Wait for ESP32-S2 ROM USB CDC-ACM re-enumeration after summary closed port.
+            port_wait(port)
+
+            if plan.burn_phase1_keys:
+                fe_key = bundle.flash_encryption_key.read_bytes()
+                _emit(
+                    f"Burning HMAC + FE key eFuses: BLOCK_KEY{bm['hmac_up']} (HMAC_UP), "
+                    f"BLOCK_KEY{bm['flash_encryption_key_1']}/"
+                    f"BLOCK_KEY{bm['flash_encryption_key_2']} (XTS_AES_256_KEY_1/2)..."
+                )
                 hmac_path = tmp_dir / "hmac_up.bin"
                 fe1_path = tmp_dir / "fe_key_1.bin"
                 fe2_path = tmp_dir / "fe_key_2.bin"
@@ -892,13 +913,11 @@ def execute_lockdown(
                         "XTS_AES_256_KEY_2",
                     ]
                 )
-            port_wait(port)
+                port_wait(port)
 
-        if stage == "2a":
             _emit(
-                f"Burning Stage 2a eFuses: BLOCK_KEY{bm['secure_boot_digest']} "
-                "(SECURE_BOOT_DIGEST0) and revoking digest slots 1 & 2 "
-                "(keeping SECURE_BOOT_EN=0)..."
+                f"Burning Secure Boot digest BLOCK_KEY{bm['secure_boot_digest']} "
+                "(SECURE_BOOT_DIGEST0) and revoking unused digest slots 1 & 2..."
             )
             runner(
                 [
@@ -923,97 +942,81 @@ def execute_lockdown(
             )
             port_wait(port)
 
-        if stage in {"phase1", "2a"}:
-            _emit("eFuse burn succeeded; verifying post-burn espefuse summary...")
+            _emit("Verifying key blocks via espefuse summary before flashing...")
             post_summary = read_efuse_summary(port, runner=runner)
             if post_summary.crypt_cnt != 0:
                 raise ValueError(
-                    f"unexpected post-burn SPI_BOOT_CRYPT_CNT={post_summary.crypt_cnt}"
+                    f"unexpected pre-activation SPI_BOOT_CRYPT_CNT={post_summary.crypt_cnt}"
                 )
             if post_summary.secure_boot_enabled:
+                raise ValueError("unexpected pre-activation SECURE_BOOT_EN=1")
+            _, phase1_locked = _phase1_blocks_state(post_summary, bm)
+            if not phase1_locked:
                 raise ValueError(
-                    "unexpected post-burn SECURE_BOOT_EN=1 in pre-enablement stage"
+                    "post-burn Phase 1 blocks (BLOCK_KEY1..3) are not locked"
                 )
-            if stage == "2a":
-                sb_post = post_summary.blocks[bm["secure_boot_digest"]]
-                if not sb_post.is_locked_digest("SECURE_BOOT_DIGEST0"):
-                    raise ValueError(
-                        f"post-burn {sb_post.name} is not a locked SECURE_BOOT_DIGEST0"
-                    )
-                if post_summary.sb_key_revoke != (False, True, True):
-                    raise ValueError(
-                        "unexpected post-burn SECURE_BOOT_KEY_REVOKE state: "
-                        f"{post_summary.sb_key_revoke}"
-                    )
-
-            if plan.erase_part0:
-                _emit(f"Wiping part0 (0x{PART0_OFFSET:x}, 0x{PART0_SIZE:x} bytes)...")
-                port_wait(port)
-                runner(
-                    [
-                        "esptool",
-                        "--chip",
-                        "esp32s2",
-                        "--port",
-                        port,
-                        "--before",
-                        "no-reset",
-                        "--after",
-                        "no-reset" if flash_spec is not None else "hard-reset",
-                        "erase-region",
-                        f"0x{PART0_OFFSET:x}",
-                        f"0x{PART0_SIZE:x}",
-                    ]
+            sb_post = post_summary.blocks[bm["secure_boot_digest"]]
+            if not sb_post.is_locked_digest("SECURE_BOOT_DIGEST0"):
+                raise ValueError(
+                    f"post-burn {sb_post.name} is not a locked SECURE_BOOT_DIGEST0"
+                )
+            if post_summary.sb_key_revoke != (False, True, True):
+                raise ValueError(
+                    "unexpected post-burn SECURE_BOOT_KEY_REVOKE state: "
+                    f"{post_summary.sb_key_revoke}"
                 )
 
-            if flash_spec is not None:
-                if not plan.erase_part0:
-                    port_wait(port)
-                with ExitStack() as stack:
-                    effective_spec = flash_spec
-                    if flash_spec.requires_sb_signing or (
-                        stage == "2a" and build_dir is not None
-                    ):
-                        tmp_sign = stack.enter_context(
-                            tempfile.TemporaryDirectory(prefix="pqcard-sign-")
-                        )
-                        os.chmod(tmp_sign, 0o700)
-                        _emit(
-                            "Signing/verifying firmware binaries with bundle RSA-3072 key..."
-                        )
-                        effective_spec = _prepare_signed_flash_spec(
-                            flash_spec,
-                            bundle,
-                            Path(tmp_sign),
-                            force_sign=(stage == "2a"),
-                        )
-                    _emit("Flashing PQCARD_LOCKDOWN=1 firmware...")
-                    flash_cmd: list[str] = [
-                        "esptool",
-                        "--chip",
-                        "esp32s2",
-                        "--port",
-                        port,
-                        "--before",
-                        "no-reset",
-                        "--after",
-                        "hard-reset",
-                        "write-flash",
-                        "--flash-mode",
-                        effective_spec.flash_mode,
-                        "--flash-size",
-                        effective_spec.flash_size,
-                        "--flash-freq",
-                        effective_spec.flash_freq,
-                    ]
-                    for offset, img_path in effective_spec.flash_pairs:
-                        flash_cmd.extend([offset, str(img_path)])
-                    runner(flash_cmd)
-        else:
+            _emit(f"Erasing part0 (0x{PART0_OFFSET:x}, 0x{PART0_SIZE:x} bytes)...")
+            port_wait(port)
+            runner(
+                [
+                    "esptool",
+                    "--chip",
+                    "esp32s2",
+                    "--port",
+                    port,
+                    "--before",
+                    "no-reset",
+                    "--after",
+                    "no-reset",
+                    "erase-region",
+                    f"0x{PART0_OFFSET:x}",
+                    f"0x{PART0_SIZE:x}",
+                ]
+            )
+
             _emit(
-                "Burning Stage 2b eFuses (DIS_BOOT_REMAP, DIS_LEGACY_SPI_BOOT, "
-                "HARD_DIS_JTAG, SOFT_DIS_JTAG, ENABLE_SECURITY_DOWNLOAD, "
-                "SECURE_BOOT_EN, write-protect RD_DIS) in a single atomic batch..."
+                "Flashing signed + XTS-AES-256 pre-encrypted PQCARD_LOCKDOWN=1 "
+                "firmware..."
+            )
+            flash_cmd: list[str] = [
+                "esptool",
+                "--chip",
+                "esp32s2",
+                "--port",
+                port,
+                "--before",
+                "no-reset",
+                "--after",
+                "no-reset",
+                "write-flash",
+                "--flash-mode",
+                encrypted_spec.flash_mode,
+                "--flash-size",
+                encrypted_spec.flash_size,
+                "--flash-freq",
+                encrypted_spec.flash_freq,
+            ]
+            for offset, img_path in encrypted_spec.flash_pairs:
+                flash_cmd.extend([offset, str(img_path)])
+            runner(flash_cmd)
+
+            _emit(
+                "Burning atomic security activation batch (DIS_BOOT_REMAP, "
+                "DIS_LEGACY_SPI_BOOT, DIS_DOWNLOAD_ICACHE, DIS_DOWNLOAD_DCACHE, "
+                "DIS_DOWNLOAD_MANUAL_ENCRYPT, HARD_DIS_JTAG, SOFT_DIS_JTAG, "
+                "ENABLE_SECURITY_DOWNLOAD, SPI_BOOT_CRYPT_CNT=7, SECURE_BOOT_EN=1, "
+                "write-protect RD_DIS)..."
             )
             runner(
                 [
@@ -1030,12 +1033,20 @@ def execute_lockdown(
                     "1",
                     "DIS_LEGACY_SPI_BOOT",
                     "1",
+                    "DIS_DOWNLOAD_ICACHE",
+                    "1",
+                    "DIS_DOWNLOAD_DCACHE",
+                    "1",
+                    "DIS_DOWNLOAD_MANUAL_ENCRYPT",
+                    "1",
                     "HARD_DIS_JTAG",
                     "1",
                     "SOFT_DIS_JTAG",
                     "1",
                     "ENABLE_SECURITY_DOWNLOAD",
                     "1",
+                    "SPI_BOOT_CRYPT_CNT",
+                    "7",
                     "SECURE_BOOT_EN",
                     "1",
                     "write-protect-efuse",
@@ -1044,13 +1055,12 @@ def execute_lockdown(
             )
 
     ccid_status: bringup.StatusInfo | None = None
-    should_verify_ccid = verify_ccid and (stage == "2b" or flash_spec is not None)
-    if should_verify_ccid:
+    if verify_ccid:
         _emit(
-            "eFuse burn complete. "
+            "Unified lockdown eFuse burn complete. "
             "Press the RST button (or unplug/replug USB) to exit ROM download "
-            f"mode and boot the firmware (waiting up to {reconnect_timeout:.0f}s "
-            "for CCID)..."
+            f"mode and boot the encrypted firmware (waiting up to "
+            f"{reconnect_timeout:.0f}s for CCID)..."
         )
         if ccid_status_fn is not None:
             ccid_status = ccid_status_fn()
@@ -1059,6 +1069,7 @@ def execute_lockdown(
                 reader_name=reader_name,
                 timeout=reconnect_timeout,
             )
+        verify_post_lockdown_ccid_status(ccid_status)
 
     return LockdownResult(
         plan=plan,

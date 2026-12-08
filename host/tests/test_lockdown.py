@@ -1,4 +1,4 @@
-"""Host unit tests for ``pqcard lockdown`` (EFU-02) without hardware."""
+"""Host unit tests for unified all-or-nothing ``pqcard lockdown`` (FE-04) without hardware."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pqcard import bringup, keys, lockdown
+from pqcard import bringup, export, keys, lockdown, update
 
 from .support import TypedTestCase
 
@@ -83,8 +83,53 @@ def _make_espefuse_json(
     return data
 
 
+def _phase1_locked_overrides() -> dict[int, dict[str, object]]:
+    return {
+        1: {
+            "purpose": "XTS_AES_256_KEY_1",
+            "readable": False,
+            "writeable": False,
+            "purpose_writeable": False,
+            "raw_value": "0x" + "00" * 32,
+        },
+        2: {
+            "purpose": "XTS_AES_256_KEY_2",
+            "readable": False,
+            "writeable": False,
+            "purpose_writeable": False,
+            "raw_value": "0x" + "00" * 32,
+        },
+        3: {
+            "purpose": "HMAC_UP",
+            "readable": False,
+            "writeable": False,
+            "purpose_writeable": False,
+            "raw_value": "0x" + "00" * 32,
+        },
+    }
+
+
+def _post_digest_summary(mac: str) -> dict[str, object]:
+    overrides = _phase1_locked_overrides()
+    overrides[0] = {
+        "purpose": "SECURE_BOOT_DIGEST0",
+        "readable": True,
+        "writeable": False,
+        "purpose_writeable": False,
+        "raw_value": "0x" + "ab" * 32,
+    }
+    return _make_espefuse_json(
+        mac=mac,
+        crypt_cnt=0,
+        sb_en=False,
+        sdm_en=False,
+        sb_revoke=(False, True, True),
+        block_overrides=overrides,
+    )
+
+
 class _FakeRunner:
-    """Mock subprocess runner recording espefuse/esptool invocations."""
+    """Mock subprocess runner recording espefuse/esptool invocations and flashed bytes."""
 
     def __init__(
         self,
@@ -95,6 +140,7 @@ class _FakeRunner:
         self.post_summary = post_summary
         self.calls: list[list[str]] = []
         self.burned_keys: dict[str, tuple[bytes, str]] = {}
+        self.flashed_bytes: dict[int, bytes] = {}
         self.burned = False
 
     def __call__(self, cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -128,6 +174,19 @@ class _FakeRunner:
                 argv, 0, stdout="Successful.\n", stderr=""
             )
         if argv[0] == "esptool":
+            if "write-flash" in argv:
+                idx = argv.index("write-flash") + 1
+                while idx < len(argv):
+                    tok = argv[idx]
+                    if tok.startswith("--"):
+                        idx += 2
+                    elif tok.startswith("0x") and idx + 1 < len(argv):
+                        self.flashed_bytes[int(tok, 16)] = Path(
+                            argv[idx + 1]
+                        ).read_bytes()
+                        idx += 2
+                    else:
+                        idx += 1
             return subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr="")
         raise AssertionError(f"unexpected command: {argv}")
 
@@ -136,7 +195,7 @@ def _noop_wait(port: str) -> None:
     del port
 
 
-def _fake_ccid_status() -> bringup.StatusInfo:
+def _fake_locked_ccid_status(*, crypt_cnt: int = 7) -> bringup.StatusInfo:
     raw = bytes(
         [
             1,
@@ -149,31 +208,31 @@ def _fake_ccid_status() -> bringup.StatusInfo:
             87,
             bringup.PQC_STATUS_SECURITY_VERSION,
             bringup.PQC_STATUS_SECURITY_PAYLOAD_LEN,
-            0x03,
-            3,
-            8,
+            0x03,  # lockdown + hmac build
+            3,  # hmac block 3
+            8,  # HMAC_UP
+            0x07,  # rd+wr+purpose
+            2,  # XTS_AES_256_KEY_1
             0x07,
-            2,
+            3,  # XTS_AES_256_KEY_2
             0x07,
-            3,
-            0x07,
-            0,
-            0,
-            0,
+            crypt_cnt,  # SPI_BOOT_CRYPT_CNT=7
+            0x61,  # digest0 present (0x01), revoke1 (0x20), revoke2 (0x40)
+            0x0F,  # sb_en | sdm_en | hard_jtag | soft_jtag
             0,
         ]
     )
     return bringup.parse_status(raw)
 
 
-def _create_fake_build_dir(base: Path) -> Path:
+def _create_fake_build_dir(base: Path, *, with_lockdown_sdkconfig: bool = True) -> Path:
     build_dir = base / "build-lockdown"
     (build_dir / "bootloader").mkdir(parents=True)
     (build_dir / "partition_table").mkdir(parents=True)
-    (build_dir / "bootloader/bootloader.bin").write_bytes(b"\xe9" * 16)
-    (build_dir / "partition_table/partition-table.bin").write_bytes(b"\xaa" * 16)
-    (build_dir / "ota_data_initial.bin").write_bytes(b"\xff" * 16)
-    (build_dir / "pico_openpgp.bin").write_bytes(b"\xe9" * 32)
+    (build_dir / "bootloader/bootloader.bin").write_bytes(b"\xe9" + b"\x11" * 4095)
+    (build_dir / "partition_table/partition-table.bin").write_bytes(b"\xaa\x50" * 160)
+    (build_dir / "ota_data_initial.bin").write_bytes(b"\xff" * 0x2000)
+    (build_dir / "pico_openpgp.bin").write_bytes(b"\xe9" + b"\x22" * 8191)
     (build_dir / "flash_args").write_text(
         "--flash_mode dio --flash_size 4MB --flash_freq 80m\n"
         "0x1000 bootloader/bootloader.bin\n"
@@ -182,6 +241,16 @@ def _create_fake_build_dir(base: Path) -> Path:
         "0x20000 pico_openpgp.bin\n",
         encoding="utf-8",
     )
+    if with_lockdown_sdkconfig:
+        (build_dir / "sdkconfig").write_text(
+            "CONFIG_SECURE_BOOT=y\n"
+            "CONFIG_SECURE_BOOT_V2_ENABLED=y\n"
+            "# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set\n"
+            "CONFIG_SECURE_FLASH_ENC_ENABLED=y\n"
+            "CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y\n"
+            "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y\n",
+            encoding="utf-8",
+        )
     return build_dir
 
 
@@ -213,13 +282,18 @@ class LockdownTests(TypedTestCase):
             self.assertIn("HMAC_UP", plan_text)
             self.assertIn("XTS_AES_256_KEY_1", plan_text)
             self.assertIn("XTS_AES_256_KEY_2", plan_text)
+            self.assertIn("SECURE_BOOT_DIGEST0", plan_text)
+            self.assertIn("SPI_BOOT_CRYPT_CNT=7", plan_text)
+            self.assertIn("SECURE_BOOT_EN=1", plan_text)
             self.assertIn("0x200000", plan_text)
+            self.assertIn("DIS_DOWNLOAD_MODE is NOT burned", plan_text)
 
     def test_confirm_requires_serial_and_typed_phrase(self) -> None:
         mac = "aa:bb:cc:dd:ee:02"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bundle = keys.init_key_bundle(root / "keys", serial=mac)
+            build_dir = _create_fake_build_dir(root)
             runner = _FakeRunner(_make_espefuse_json(mac=mac))
 
             with self.assertRaises(ValueError):
@@ -227,6 +301,7 @@ class LockdownTests(TypedTestCase):
                     keys_path=bundle.directory,
                     port="/dev/ttyACM0",
                     confirm=True,
+                    build_dir=build_dir,
                     serial=None,
                     confirm_phrase=f"LOCKDOWN {mac}",
                     runner=runner,
@@ -239,6 +314,7 @@ class LockdownTests(TypedTestCase):
                     keys_path=bundle.directory,
                     port="/dev/ttyACM0",
                     confirm=True,
+                    build_dir=build_dir,
                     serial="aa:bb:cc:dd:ee:99",
                     confirm_phrase=f"LOCKDOWN {mac}",
                     runner=runner,
@@ -251,6 +327,7 @@ class LockdownTests(TypedTestCase):
                     keys_path=bundle.directory,
                     port="/dev/ttyACM0",
                     confirm=True,
+                    build_dir=build_dir,
                     serial=mac,
                     confirm_phrase="WRONG PHRASE",
                     runner=runner,
@@ -258,25 +335,170 @@ class LockdownTests(TypedTestCase):
                 )
             self.assertFalse(runner.burned)
 
-    def test_refuses_odd_crypt_cnt_and_unexpected_block_state(self) -> None:
+    def test_virgin_board_unified_lockdown_full_flow(self) -> None:
         mac = "aa:bb:cc:dd:ee:03"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bundle = keys.init_key_bundle(root / "keys", serial=mac)
+            build_dir = _create_fake_build_dir(root)
+            runner = _FakeRunner(
+                _make_espefuse_json(mac=mac),
+                post_summary=_post_digest_summary(mac),
+            )
 
-            # Odd CRYPT_CNT (FE enabled)
-            runner_fe = _FakeRunner(_make_espefuse_json(mac=mac, crypt_cnt=1))
-            with self.assertRaises(ValueError):
-                lockdown.execute_lockdown(
-                    keys_path=bundle.directory,
-                    port="/dev/ttyACM0",
-                    confirm=False,
-                    runner=runner_fe,
-                    wait_port_fn=_noop_wait,
-                )
+            result = lockdown.execute_lockdown(
+                keys_path=bundle.directory,
+                port="/dev/ttyACM0",
+                confirm=True,
+                build_dir=build_dir,
+                serial=mac,
+                confirm_phrase=f"LOCKDOWN {mac}",
+                runner=runner,
+                wait_port_fn=_noop_wait,
+                ccid_status_fn=_fake_locked_ccid_status,
+            )
+            self.assertTrue(result.plan.burn_phase1_keys)
+            self.assertTrue(result.plan.erase_part0)
+            self.assertIsNotNone(result.post_summary)
+            self.assertIsNotNone(result.ccid_status)
 
-            # Pre-burned BLOCK_KEY3 with unexpected purpose
-            runner_hmac = _FakeRunner(
+            # Verify burned Phase 1 keys match bundle FE key + 32-byte random HMAC.
+            fe_bytes = bundle.flash_encryption_key.read_bytes()
+            self.assertEqual(
+                runner.burned_keys["BLOCK_KEY1"], (fe_bytes[:32], "XTS_AES_256_KEY_1")
+            )
+            self.assertEqual(
+                runner.burned_keys["BLOCK_KEY2"], (fe_bytes[32:64], "XTS_AES_256_KEY_2")
+            )
+            hmac_bytes, hmac_purpose = runner.burned_keys["BLOCK_KEY3"]
+            self.assertEqual(len(hmac_bytes), 32)
+            self.assertEqual(hmac_purpose, "HMAC_UP")
+
+            # Verify command sequence:
+            # summary -> burn-key -> burn-key-digest -> summary -> erase-region -> write-flash -> atomic burn-efuse
+            cmds = [
+                (c[0], [t for t in c[1:] if not t.startswith("/")])
+                for c in runner.calls
+            ]
+            self.assertEqual(cmds[0][0], "espefuse")
+            self.assertIn("summary", cmds[0][1])
+            self.assertIn("burn-key", cmds[1][1])
+            self.assertIn("burn-key-digest", cmds[2][1])
+            self.assertIn("SECURE_BOOT_KEY_REVOKE1", cmds[2][1])
+            self.assertIn("SECURE_BOOT_KEY_REVOKE2", cmds[2][1])
+            self.assertIn("summary", cmds[3][1])
+            self.assertEqual(cmds[4][0], "esptool")
+            self.assertIn("erase-region", cmds[4][1])
+            self.assertIn("0x200000", cmds[4][1])
+            self.assertEqual(cmds[5][0], "esptool")
+            self.assertIn("write-flash", cmds[5][1])
+            self.assertIn("no-reset", cmds[5][1])
+
+            # Verify final atomic batch burns all required bits and NEVER DIS_DOWNLOAD_MODE.
+            final_cmd = runner.calls[6]
+            self.assertEqual(final_cmd[0], "espefuse")
+            for required_fuse in (
+                "DIS_BOOT_REMAP",
+                "DIS_LEGACY_SPI_BOOT",
+                "DIS_DOWNLOAD_ICACHE",
+                "DIS_DOWNLOAD_DCACHE",
+                "DIS_DOWNLOAD_MANUAL_ENCRYPT",
+                "HARD_DIS_JTAG",
+                "SOFT_DIS_JTAG",
+                "ENABLE_SECURITY_DOWNLOAD",
+                "SPI_BOOT_CRYPT_CNT",
+                "7",
+                "SECURE_BOOT_EN",
+                "write-protect-efuse",
+                "RD_DIS",
+            ):
+                self.assertIn(required_fuse, final_cmd)
+            self.assertNotIn("DIS_DOWNLOAD_MODE", final_cmd)
+
+            # Verify all 4 flashed images are pre-encrypted and decrypt to valid signed/expected images.
+            self.assertEqual(
+                set(runner.flashed_bytes.keys()),
+                {
+                    export.BOOTLOADER_OFFSET,
+                    export.PARTITION_TABLE_OFFSET,
+                    export.OTADATA_OFFSET,
+                    export.APP_OTA0_OFFSET,
+                },
+            )
+            bl_enc = root / "flashed-bl.enc.bin"
+            bl_dec = root / "flashed-bl.dec.bin"
+            bl_enc.write_bytes(runner.flashed_bytes[export.BOOTLOADER_OFFSET])
+            update.decrypt_flash_data_xts_aes256(
+                bl_enc, bundle.flash_encryption_key, export.BOOTLOADER_OFFSET, bl_dec
+            )
+            update.verify_rsa_secure_boot_v2(bl_dec, bundle.secure_boot_key)
+
+            app_enc = root / "flashed-app.enc.bin"
+            app_dec = root / "flashed-app.dec.bin"
+            app_enc.write_bytes(runner.flashed_bytes[export.APP_OTA0_OFFSET])
+            update.decrypt_flash_data_xts_aes256(
+                app_enc, bundle.flash_encryption_key, export.APP_OTA0_OFFSET, app_dec
+            )
+            update.verify_rsa_secure_boot_v2(app_dec, bundle.secure_boot_key)
+
+    def test_phase1_locked_board_skips_phase1_burn_but_still_erases_part0(self) -> None:
+        mac = "aa:bb:cc:dd:ee:04"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = keys.init_key_bundle(root / "keys", serial=mac)
+            build_dir = _create_fake_build_dir(root)
+            pre = _make_espefuse_json(
+                mac=mac, block_overrides=_phase1_locked_overrides()
+            )
+            runner = _FakeRunner(pre, post_summary=_post_digest_summary(mac))
+
+            result = lockdown.execute_lockdown(
+                keys_path=bundle.directory,
+                port="/dev/ttyACM0",
+                confirm=True,
+                build_dir=build_dir,
+                serial=mac,
+                confirm_phrase=f"LOCKDOWN {mac}",
+                runner=runner,
+                wait_port_fn=_noop_wait,
+                ccid_status_fn=_fake_locked_ccid_status,
+            )
+            self.assertFalse(result.plan.burn_phase1_keys)
+            self.assertTrue(result.plan.erase_part0)
+            self.assertEqual(runner.burned_keys, {})
+            # Must NOT call burn-key, MUST still call erase-region on part0!
+            self.assertFalse(any("burn-key" in c for c in runner.calls))
+            self.assertTrue(
+                any("erase-region" in c and "0x200000" in c for c in runner.calls)
+            )
+            self.assertTrue(any("SPI_BOOT_CRYPT_CNT" in c for c in runner.calls))
+
+    def test_precondition_rejections(self) -> None:
+        mac = "aa:bb:cc:dd:ee:05"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = keys.init_key_bundle(root / "keys", serial=mac)
+            build_dir = _create_fake_build_dir(root)
+
+            bad_cases = [
+                _make_espefuse_json(mac=mac, crypt_cnt=1),
+                _make_espefuse_json(mac=mac, crypt_cnt=7),
+                _make_espefuse_json(mac=mac, sb_en=True),
+                _make_espefuse_json(mac=mac, sdm_en=True),
+                _make_espefuse_json(mac=mac, sb_revoke=(True, False, False)),
+                _make_espefuse_json(
+                    mac=mac,
+                    block_overrides={
+                        0: {
+                            "purpose": "SECURE_BOOT_DIGEST0",
+                            "readable": True,
+                            "writeable": False,
+                            "purpose_writeable": False,
+                            "raw_value": "0x" + "11" * 32,
+                        }
+                    },
+                ),
+                # Partially provisioned Phase 1 (only BLOCK_KEY3 burned)
                 _make_espefuse_json(
                     mac=mac,
                     block_overrides={
@@ -285,351 +507,39 @@ class LockdownTests(TypedTestCase):
                             "readable": False,
                             "writeable": False,
                             "purpose_writeable": False,
+                            "raw_value": "0x" + "00" * 32,
                         }
                     },
-                )
-            )
-            with self.assertRaises(ValueError):
-                lockdown.execute_lockdown(
-                    keys_path=bundle.directory,
-                    port="/dev/ttyACM0",
-                    confirm=False,
-                    runner=runner_hmac,
-                    wait_port_fn=_noop_wait,
-                )
+                ),
+            ]
+            for summary_json in bad_cases:
+                runner = _FakeRunner(summary_json)
+                with self.assertRaises(ValueError):
+                    lockdown.execute_lockdown(
+                        keys_path=bundle.directory,
+                        port="/dev/ttyACM0",
+                        confirm=False,
+                        build_dir=build_dir,
+                        runner=runner,
+                        wait_port_fn=_noop_wait,
+                    )
 
-            # Pre-enabled SECURE_BOOT_EN
-            runner_sb = _FakeRunner(_make_espefuse_json(mac=mac, sb_en=True))
-            with self.assertRaises(ValueError):
-                lockdown.execute_lockdown(
-                    keys_path=bundle.directory,
-                    port="/dev/ttyACM0",
-                    confirm=False,
-                    runner=runner_sb,
-                    wait_port_fn=_noop_wait,
-                )
-
-    def test_confirm_command_ordering_and_tar_age_bundle(self) -> None:
-        mac = "aa:bb:cc:dd:ee:04"
+    def test_rejects_non_lockdown_sdkconfig(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bundle = keys.init_key_bundle(root / "keys", serial=mac)
-            fe_bytes = bundle.flash_encryption_key.read_bytes()
-
-            # Pack into an age-encrypted .tar.age archive
-            identity = root / "age.key"
-            keygen = subprocess.run(
-                ["age-keygen", "-o", str(identity)],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            recipient = ""
-            for line in (keygen.stderr + "\n" + keygen.stdout).splitlines():
-                if "public key:" in line.lower():
-                    recipient = line.split(":", 1)[1].strip()
-            assert recipient.startswith("age1")
-            archive = root / "bundle.tar.age"
-            keys.pack_key_bundle(bundle.directory, archive, recipient=recipient)
-
-            build_dir = _create_fake_build_dir(root)
-            post_json = _make_espefuse_json(
-                mac=mac,
-                crypt_cnt=0,
-                block_overrides={
-                    1: {
-                        "purpose": "XTS_AES_256_KEY_1",
-                        "readable": False,
-                        "writeable": False,
-                        "purpose_writeable": False,
-                    },
-                    2: {
-                        "purpose": "XTS_AES_256_KEY_2",
-                        "readable": False,
-                        "writeable": False,
-                        "purpose_writeable": False,
-                    },
-                    3: {
-                        "purpose": "HMAC_UP",
-                        "readable": False,
-                        "writeable": False,
-                        "purpose_writeable": False,
-                    },
-                },
-            )
-            runner = _FakeRunner(_make_espefuse_json(mac=mac), post_summary=post_json)
-
-            result = lockdown.execute_lockdown(
-                keys_path=archive,
-                identity=identity,
-                port="/dev/ttyACM0",
-                confirm=True,
-                serial=mac.upper(),
-                confirm_phrase=f"LOCKDOWN {mac}",
-                build_dir=build_dir,
-                runner=runner,
-                wait_port_fn=_noop_wait,
-                ccid_status_fn=_fake_ccid_status,
-            )
-
-            # Verify exact command ordering:
-            # 0: espefuse summary (pre)
-            # 1: espefuse burn-key (HMAC + FE1 + FE2 in single batch)
-            # 2: espefuse summary (post)
-            # 3: esptool erase-region 0x200000 0x100000
-            # 4: esptool write-flash ...
-            self.assertEqual(len(runner.calls), 5)
-            self.assertEqual(runner.calls[0][0], "espefuse")
-            self.assertIn("summary", runner.calls[0])
-            self.assertEqual(runner.calls[1][0], "espefuse")
-            self.assertIn("burn-key", runner.calls[1])
-            self.assertEqual(runner.calls[2][0], "espefuse")
-            self.assertIn("summary", runner.calls[2])
-            self.assertEqual(runner.calls[3][0], "esptool")
-            self.assertIn("erase-region", runner.calls[3])
-            self.assertIn("0x200000", runner.calls[3])
-            self.assertIn("0x100000", runner.calls[3])
-            self.assertEqual(runner.calls[4][0], "esptool")
-            self.assertIn("write-flash", runner.calls[4])
-
-            # Verify burned key material and purposes
-            self.assertEqual(runner.burned_keys["BLOCK_KEY3"][1], "HMAC_UP")
-            self.assertEqual(len(runner.burned_keys["BLOCK_KEY3"][0]), 32)
-            self.assertEqual(
-                runner.burned_keys["BLOCK_KEY1"], (fe_bytes[:32], "XTS_AES_256_KEY_1")
-            )
-            self.assertEqual(
-                runner.burned_keys["BLOCK_KEY2"], (fe_bytes[32:64], "XTS_AES_256_KEY_2")
-            )
-            assert result.post_summary is not None
-            self.assertEqual(result.post_summary.crypt_cnt, 0)
-            assert result.ccid_status is not None
-            assert result.ccid_status.security is not None
-            self.assertEqual(result.ccid_status.security.hmac.purpose_name, "HMAC_UP")
-
-    def test_stage_2a_on_phase1_locked_board(self) -> None:
-        mac = "aa:bb:cc:dd:ee:02"
-        phase1_blocks: dict[int, dict[str, object]] = {
-            1: {
-                "purpose": "XTS_AES_256_KEY_1",
-                "readable": False,
-                "writeable": False,
-                "purpose_writeable": False,
-            },
-            2: {
-                "purpose": "XTS_AES_256_KEY_2",
-                "readable": False,
-                "writeable": False,
-                "purpose_writeable": False,
-            },
-            3: {
-                "purpose": "HMAC_UP",
-                "readable": False,
-                "writeable": False,
-                "purpose_writeable": False,
-            },
-        }
-        stage2a_blocks = dict(phase1_blocks)
-        stage2a_blocks[0] = {
-            "purpose": "SECURE_BOOT_DIGEST0",
-            "readable": True,
-            "writeable": False,
-            "purpose_writeable": False,
-            "raw_value": "0x" + "ab" * 32,
-        }
-        pre_json = _make_espefuse_json(mac=mac, block_overrides=phase1_blocks)
-        post_json = _make_espefuse_json(
-            mac=mac,
-            sb_revoke=(False, True, True),
-            block_overrides=stage2a_blocks,
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bundle = keys.init_key_bundle(root / "keys", serial=mac)
-            build_dir = _create_fake_build_dir(root)
+            build_dir = _create_fake_build_dir(root, with_lockdown_sdkconfig=False)
             (build_dir / "sdkconfig").write_text(
                 "CONFIG_SECURE_BOOT=y\nCONFIG_SECURE_BOOT_V2_ENABLED=y\n",
                 encoding="utf-8",
             )
-            runner = _FakeRunner(pre_json, post_summary=post_json)
+            with self.assertRaises(ValueError):
+                lockdown.resolve_flash_spec(build_dir=build_dir)
 
-            result = lockdown.execute_lockdown(
-                keys_path=bundle.directory,
-                port="/dev/ttyACM0",
-                stage="2a",
-                confirm=True,
-                serial=mac,
-                confirm_phrase=f"LOCKDOWN-2A {mac}",
-                build_dir=build_dir,
-                runner=runner,
-                wait_port_fn=_noop_wait,
-                ccid_status_fn=_fake_ccid_status,
-            )
-
-            self.assertFalse(result.plan.burn_phase1_keys)
-            self.assertFalse(result.plan.erase_part0)
-            self.assertTrue(result.plan.burn_secure_boot_digest)
-            self.assertTrue(result.plan.revoke_unused_sb_digests)
-            # 0: pre summary, 1: burn-key-digest + revoke1/2, 2: post summary, 3: write-flash
-            self.assertEqual(len(runner.calls), 4)
-            self.assertIn("burn-key-digest", runner.calls[1])
-            self.assertIn("BLOCK_KEY0", runner.calls[1])
-            self.assertIn("SECURE_BOOT_DIGEST0", runner.calls[1])
-            self.assertIn("SECURE_BOOT_KEY_REVOKE1", runner.calls[1])
-            self.assertIn("SECURE_BOOT_KEY_REVOKE2", runner.calls[1])
-            self.assertNotIn("SECURE_BOOT_EN", runner.calls[1])
-            # No part0 erase on already-Phase-1-locked board
-            self.assertFalse(any("erase-region" in c for c in runner.calls))
-            self.assertIn("write-flash", runner.calls[3])
-
-    def test_stage_2a_on_virgin_board_burns_phase1_and_2a(self) -> None:
-        mac = "aa:bb:cc:dd:ee:03"
-        post_json = _make_espefuse_json(
-            mac=mac,
-            sb_revoke=(False, True, True),
-            block_overrides={
-                0: {
-                    "purpose": "SECURE_BOOT_DIGEST0",
-                    "readable": True,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                    "raw_value": "0x" + "cd" * 32,
-                },
-                1: {
-                    "purpose": "XTS_AES_256_KEY_1",
-                    "readable": False,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                },
-                2: {
-                    "purpose": "XTS_AES_256_KEY_2",
-                    "readable": False,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                },
-                3: {
-                    "purpose": "HMAC_UP",
-                    "readable": False,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                },
-            },
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bundle = keys.init_key_bundle(root / "keys", serial=mac)
-            build_dir = _create_fake_build_dir(root)
-            runner = _FakeRunner(_make_espefuse_json(mac=mac), post_summary=post_json)
-
-            result = lockdown.execute_lockdown(
-                keys_path=bundle.directory,
-                port="/dev/ttyACM0",
-                stage="2a",
-                confirm=True,
-                serial=mac,
-                confirm_phrase=f"LOCKDOWN-2A {mac}",
-                build_dir=build_dir,
-                runner=runner,
-                wait_port_fn=_noop_wait,
-                ccid_status_fn=_fake_ccid_status,
-            )
-
-            self.assertTrue(result.plan.burn_phase1_keys)
-            self.assertTrue(result.plan.erase_part0)
-            # 0: pre summary, 1: burn-key (P1), 2: burn-key-digest+revoke (2a),
-            # 3: post summary, 4: erase-region part0, 5: write-flash
-            self.assertEqual(len(runner.calls), 6)
-            self.assertIn("burn-key", runner.calls[1])
-            self.assertIn("burn-key-digest", runner.calls[2])
-            self.assertIn("erase-region", runner.calls[4])
-            self.assertIn("write-flash", runner.calls[5])
-
-    def test_stage_2b_burns_single_atomic_batch_and_never_dis_download_mode(
-        self,
-    ) -> None:
-        mac = "aa:bb:cc:dd:ee:04"
-        pre_json = _make_espefuse_json(
-            mac=mac,
-            sb_revoke=(False, True, True),
-            block_overrides={
-                0: {
-                    "purpose": "SECURE_BOOT_DIGEST0",
-                    "readable": True,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                    "raw_value": "0x" + "ef" * 32,
-                },
-                1: {
-                    "purpose": "XTS_AES_256_KEY_1",
-                    "readable": False,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                },
-                2: {
-                    "purpose": "XTS_AES_256_KEY_2",
-                    "readable": False,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                },
-                3: {
-                    "purpose": "HMAC_UP",
-                    "readable": False,
-                    "writeable": False,
-                    "purpose_writeable": False,
-                },
-            },
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bundle = keys.init_key_bundle(root / "keys", serial=mac)
-            runner = _FakeRunner(pre_json)
-
-            result = lockdown.execute_lockdown(
-                keys_path=bundle.directory,
-                port="/dev/ttyACM0",
-                stage="2b",
-                confirm=True,
-                serial=mac,
-                confirm_phrase=f"LOCKDOWN-2B {mac}",
-                runner=runner,
-                wait_port_fn=_noop_wait,
-                ccid_status_fn=_fake_ccid_status,
-            )
-
-            # 0: pre summary, 1: single atomic burn-efuse + write-protect-efuse RD_DIS
-            self.assertEqual(len(runner.calls), 2)
-            burn_cmd = runner.calls[1]
-            for field in (
-                "DIS_BOOT_REMAP",
-                "DIS_LEGACY_SPI_BOOT",
-                "HARD_DIS_JTAG",
-                "SOFT_DIS_JTAG",
-                "ENABLE_SECURITY_DOWNLOAD",
-                "SECURE_BOOT_EN",
-                "write-protect-efuse",
-                "RD_DIS",
-            ):
-                self.assertIn(field, burn_cmd)
-            self.assertNotIn("DIS_DOWNLOAD_MODE", burn_cmd)
-            self.assertNotIn("SPI_BOOT_CRYPT_CNT", burn_cmd)
-            self.assertIsNone(result.post_summary)
-            self.assertIsNotNone(result.ccid_status)
-
-    def test_stage_2b_refuses_when_stage_2a_not_completed(self) -> None:
-        mac = "aa:bb:cc:dd:ee:05"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bundle = keys.init_key_bundle(root / "keys", serial=mac)
-            runner = _FakeRunner(_make_espefuse_json(mac=mac))
-            with self.assertRaisesRegex(ValueError, "run Stage 2a first"):
-                lockdown.execute_lockdown(
-                    keys_path=bundle.directory,
-                    port="/dev/ttyACM0",
-                    stage="2b",
-                    confirm=False,
-                    runner=runner,
-                )
+    def test_post_ccid_status_verification_rejects_disabled_fe(self) -> None:
+        bad_status = _fake_locked_ccid_status(crypt_cnt=0)
+        with self.assertRaises(ValueError):
+            lockdown.verify_post_lockdown_ccid_status(bad_status)
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

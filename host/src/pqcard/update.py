@@ -213,6 +213,60 @@ def verify_rsa_secure_boot_v2(signed_bin: Path, signing_key_pem: Path) -> None:
     )
 
 
+def encrypt_flash_data_xts_aes256(
+    input_bin: Path,
+    fe_key_path: Path,
+    address: int,
+    output_bin: Path,
+) -> Path:
+    """Pre-encrypt a flash image with XTS-AES-256 for ESP32-S2 Flash Encryption."""
+    if address < 0 or address % 16 != 0:
+        raise ValueError(
+            f"flash address must be a non-negative multiple of 16: {address:#x}"
+        )
+    _run_espsecure(
+        [
+            "encrypt-flash-data",
+            "--aes-xts",
+            "--keyfile",
+            str(fe_key_path),
+            "--address",
+            f"0x{address:x}",
+            "--output",
+            str(output_bin),
+            str(input_bin),
+        ]
+    )
+    return output_bin
+
+
+def decrypt_flash_data_xts_aes256(
+    input_bin: Path,
+    fe_key_path: Path,
+    address: int,
+    output_bin: Path,
+) -> Path:
+    """Decrypt an XTS-AES-256 pre-encrypted ESP32-S2 flash image for verification."""
+    if address < 0 or address % 16 != 0:
+        raise ValueError(
+            f"flash address must be a non-negative multiple of 16: {address:#x}"
+        )
+    _run_espsecure(
+        [
+            "decrypt-flash-data",
+            "--aes-xts",
+            "--keyfile",
+            str(fe_key_path),
+            "--address",
+            f"0x{address:x}",
+            "--output",
+            str(output_bin),
+            str(input_bin),
+        ]
+    )
+    return output_bin
+
+
 def extract_app_version(image_bytes: bytes) -> str:
     """Extract ``esp_app_desc_t.version`` from an ESP-IDF app binary."""
     if len(image_bytes) < 0x70:

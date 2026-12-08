@@ -75,10 +75,10 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 - Private keys are generated on-card or imported once; there is no export command.
 - Signing uses PW1 and, by default, waits for the BOOT button. Generate, import, delete, and OTA operations use PW3.
 - Import sends only private material; the card derives the public key and the host rejects a mismatch. The agent imports into a free slot and never overwrites or deletes a card key. `pqcard import` asks before replacing an occupied slot, and `pqcard delete` asks before erasing one.
-- PIN retries and the encrypted key container use the Pico OpenPGP storage design. See [docs/BUILD.md](docs/BUILD.md) for the optional HMAC eFuse-backed storage root.
+- PIN retries and the encrypted key container use the Pico OpenPGP storage design. The default release runs with zero eFuses burned (software storage fallback); optional unified lockdown (`PQCARD_LOCKDOWN=1` / `pqcard lockdown`) binds storage to a read-protected `HMAC_UP` eFuse (`BLOCK_KEY3`), enables RSA-3072 Secure Boot v2, and enables Release XTS-AES-256 Flash Encryption. See [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) and [docs/ONBOARDING.md](docs/ONBOARDING.md).
 - `keygen --unsafe-no-button` exists only for development and prints a warning.
 - The standalone `ecdsa-sha2-nistp521` key type is classical-only and is not post-quantum. It exists so users can keep a hardware-backed key while server and distro support for composite ML-DSA catches up.
-- This firmware has not been audited for production use.
+- This firmware is developer-oriented and has not been audited for production use; anti-rollback is not enabled.
 
 ## Limitations
 
@@ -106,6 +106,7 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 ## Reference documentation
 
 - [`SPEC-PQCARD.md`](SPEC-PQCARD.md): design, key records, APDU contract.
+- [`docs/SECURITY-ARCH.md`](docs/SECURITY-ARCH.md): authoritative security architecture, threat model, trust boundaries, and residual risks.
 - [`docs/CCID-OTA-PROTOCOL.md`](docs/CCID-OTA-PROTOCOL.md): CCID A/B OTA partition layout, APDU wire format, and recovery.
 - [`docs/SECURITY-PLAN.md`](docs/SECURITY-PLAN.md): security hardening roadmap (OTA, eFuse HMAC, Secure Boot v2, Flash Encryption).
 - [`docs/OTA-VALIDATION.md`](docs/OTA-VALIDATION.md): QEMU and physical LOLIN S2 Mini OTA validation results.
@@ -119,5 +120,5 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 ## Project tracking
 
 - [PQCARD roadmap project](https://github.com/users/gjolly/projects/1)
-- [Roadmap issue #6](https://github.com/gjolly/pqcard/issues/6)
+- [Security roadmap epic #40](https://github.com/gjolly/pqcard/issues/40)
 - [All issues](https://github.com/gjolly/pqcard/issues)

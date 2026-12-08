@@ -576,10 +576,12 @@ Acceptance:
 - **Replacement & re-enrollment procedure**:
   1. Always maintain a second enrolled PQCARD (or an offline recovery SSH key) in `authorized_keys` / GitHub before deploying a locked-down card as a primary credential.
   2. Revoke the bricked/lost card's SSH public keys from all hosts and forges.
-  3. Generate a fresh per-device key bundle (`pqcard keys init`) for the replacement board's MAC, back it up as `.tar.age`, and onboard it via [ONBOARDING.md](ONBOARDING.md) (including [Section 8](ONBOARDING.md#8-phase-2-secure-boot-v2-lockdown-irreversible)).
+  3. Generate a fresh per-device key bundle (`pqcard keys init`) for the replacement board's MAC, back it up as `.tar.age`, and onboard it via [ONBOARDING.md](ONBOARDING.md) (including [Section 7](ONBOARDING.md#7-unified-lockdown-hmac--secure-boot-v2--release-flash-encryption-irreversible)).
   4. Generate new SSH keys on the replacement card (`pqcard keygen`) and enroll the new public keys.
 
 ### Cross-references
 
-- [ONBOARDING.md — Section 8: Phase 2 Secure Boot v2 Lockdown](ONBOARDING.md#8-phase-2-secure-boot-v2-lockdown-irreversible)
+- [SECURITY-ARCH.md — Security Architecture and Threat Model](SECURITY-ARCH.md)
+- [ONBOARDING.md — Section 7: Unified Lockdown](ONBOARDING.md#7-unified-lockdown-hmac--secure-boot-v2--release-flash-encryption-irreversible)
+- [FE-VALIDATION.md — Unified Flash Encryption + Secure Boot v2 Validation](FE-VALIDATION.md)
 - [SB-VALIDATION.md — Phase 2 Secure Boot v2 Validation](SB-VALIDATION.md)

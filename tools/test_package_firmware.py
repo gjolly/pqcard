@@ -128,6 +128,68 @@ class PackageFirmwareTests(unittest.TestCase):
             with self.assertRaises(pkg.PackageError):
                 pkg.validate_tag(bad_tag)
 
+    def test_package_lockdown_flavor_includes_sdkconfig_and_merges_sums(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            soft_dir = root / "build-soft"
+            lock_dir = root / "build-lockdown"
+            out_dir = root / "dist"
+            _populate_build_dir(soft_dir, version="0.5.0")
+            _populate_build_dir(lock_dir, version="0.5.0")
+            (lock_dir / "sdkconfig").write_text(
+                "CONFIG_SECURE_BOOT=y\n"
+                "CONFIG_SECURE_BOOT_V2_ENABLED=y\n"
+                "# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set\n",
+                encoding="utf-8",
+            )
+
+            soft_zip, _, soft_sha, _ = pkg.package_firmware(
+                tag="v0.5.0", build_dir=soft_dir, out_dir=out_dir, flavor="soft"
+            )
+            lock_zip, sums_path, lock_sha, app_ver = pkg.package_firmware(
+                tag="v0.5.0", build_dir=lock_dir, out_dir=out_dir, flavor="lockdown"
+            )
+
+            self.assertEqual(app_ver, "0.5.0")
+            self.assertEqual(soft_zip.name, "pqcard-firmware-v0.5.0.zip")
+            self.assertEqual(lock_zip.name, "pqcard-firmware-lockdown-v0.5.0.zip")
+            with zipfile.ZipFile(lock_zip) as archive:
+                self.assertEqual(tuple(archive.namelist()), pkg.LOCKDOWN_ARCHIVE_FILES)
+                self.assertIn(
+                    "CONFIG_SECURE_BOOT_V2_ENABLED=y",
+                    archive.read("sdkconfig").decode("utf-8"),
+                )
+            self.assertEqual(
+                sums_path.read_text(encoding="utf-8"),
+                f"{lock_sha}  pqcard-firmware-lockdown-v0.5.0.zip\n"
+                f"{soft_sha}  pqcard-firmware-v0.5.0.zip\n",
+            )
+
+    def test_lockdown_rejects_missing_or_invalid_sdkconfig(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_dir = root / "build-lockdown"
+            _populate_build_dir(lock_dir, version="0.5.0")
+
+            with self.assertRaises(pkg.PackageError):
+                pkg.package_firmware(
+                    tag="v0.5.0",
+                    build_dir=lock_dir,
+                    out_dir=root / "dist",
+                    flavor="lockdown",
+                )
+
+            (lock_dir / "sdkconfig").write_text(
+                "CONFIG_SECURE_BOOT=y\n", encoding="utf-8"
+            )
+            with self.assertRaises(pkg.PackageError):
+                pkg.package_firmware(
+                    tag="v0.5.0",
+                    build_dir=lock_dir,
+                    out_dir=root / "dist",
+                    flavor="lockdown",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

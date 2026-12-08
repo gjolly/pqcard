@@ -334,13 +334,16 @@ Phase 1 binds `part0` storage (`kbase`) to a read-, write-, and purpose-protecte
 > - **Security non-claim:** Phase 1 prevents offline PIN brute force from a raw flash dump alone, but **does NOT protect against attacker-controlled firmware / code execution** until Phase 2 Secure Boot is enabled.
 > - **Key loss:** `BLOCK_KEY3` (`HMAC_UP`) is generated randomly at lockdown time and never stored off-chip; losing the chip destroys on-card keys. Losing your `.tar.age` bundle prevents signing future updates or pre-encrypting Phase 3 images.
 
-### 7.1 Build the `PQCARD_LOCKDOWN=1` firmware
+### 7.1 Download and verify the `lockdown` release archive
+
+Download `pqcard-firmware-lockdown-<TAG>.zip` and `SHA256SUMS` from the [GitHub Releases](https://github.com/gjolly/pqcard/releases) page, verify the checksum, and unzip:
 
 ```sh
-PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 \
-  BUILD_DIR=pico-openpgp/build-lockdown \
-  bash firmware/build.sh
+sha256sum -c --ignore-missing SHA256SUMS
+unzip -d pqcard-fw-lockdown pqcard-firmware-lockdown-<TAG>.zip
 ```
+
+*(Alternatively, on NixOS you can build it locally with `PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 BUILD_DIR=pqcard-fw-lockdown bash firmware/build.sh`.)*
 
 ### 7.2 Inspect the dry-run plan (`--plan`)
 
@@ -350,7 +353,7 @@ Put the board into USB ROM download mode (hold **BOOT**, tap **RST**, release **
 pqcard lockdown \
   --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
   --port /dev/ttyACM0 \
-  --build-dir pico-openpgp/build-lockdown \
+  --build-dir pqcard-fw-lockdown \
   --plan
 ```
 
@@ -364,7 +367,7 @@ With the board still in ROM download mode (if `espefuse` reset `/dev/ttyACM0` af
 pqcard lockdown \
   --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
   --port /dev/ttyACM0 \
-  --build-dir pico-openpgp/build-lockdown \
+  --build-dir pqcard-fw-lockdown \
   --confirm \
   --serial <BOARD-SERIAL>
 ```
@@ -421,7 +424,7 @@ Put the board in USB ROM download mode (hold **BOOT**, tap **RST**, release **BO
 pqcard lockdown \
   --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
   --port /dev/ttyACM0 \
-  --build-dir pico-openpgp/build-lockdown \
+  --build-dir pqcard-fw-lockdown \
   --stage 2a \
   --plan
 ```
@@ -432,7 +435,7 @@ Confirm the plan shows `BLOCK_KEY0 <- RSA-3072 public-key digest`, `SECURE_BOOT_
 pqcard lockdown \
   --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
   --port /dev/ttyACM0 \
-  --build-dir pico-openpgp/build-lockdown \
+  --build-dir pqcard-fw-lockdown \
   --stage 2a \
   --confirm \
   --serial <BOARD-SERIAL>

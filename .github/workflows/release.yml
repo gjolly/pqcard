@@ -90,31 +90,64 @@ jobs:
             BUILD_DIR="$PWD/pico-openpgp/build-release" \
             bash firmware/build.sh
 
-      - name: Package release archive and SHA256SUMS
+      - name: Build ESP32-S2 A/B OTA lockdown firmware (HMAC BLOCK_KEY3 + Secure Boot v2)
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          nix develop --command env \
+            PQCARD_FORCE_STAGE=1 \
+            PQCARD_LOCKDOWN=1 \
+            OPENPGP_HMAC_KEY_ID="3" \
+            PQCARD_APP_VERSION="${APP_VERSION}" \
+            BUILD_DIR="$PWD/pico-openpgp/build-release-lockdown" \
+            bash firmware/build.sh
+
+      - name: Package release archives and SHA256SUMS
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           nix develop --command python3 tools/package_firmware.py \
             --tag "${RELEASE_TAG}" \
+            --flavor soft \
             --build-dir "$PWD/pico-openpgp/build-release" \
             --out-dir "$PWD/dist"
+          nix develop --command python3 tools/package_firmware.py \
+            --tag "${RELEASE_TAG}" \
+            --flavor lockdown \
+            --build-dir "$PWD/pico-openpgp/build-release-lockdown" \
+            --out-dir "$PWD/dist"
 
-      - name: Smoke-test archive against ONBOARDING.md flow
+      - name: Smoke-test archives against ONBOARDING.md flow
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           nix develop --command bash -euo pipefail -c '
             tmp=$(mktemp -d)
             trap "rm -rf \"$tmp\"" EXIT
-            (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
-            unzip -d "$tmp/pqcard-fw" "dist/pqcard-firmware-${RELEASE_TAG}.zip"
+            (cd dist && sha256sum -c SHA256SUMS)
             python3 -m pqcard.bringup keys init --serial ci-smoke --out "$tmp/keys"
+
+            # Soft (zero-eFuse) archive
+            unzip -d "$tmp/pqcard-fw" "dist/pqcard-firmware-${RELEASE_TAG}.zip"
             python3 -m pqcard.bringup export \
               --keys "$tmp/keys" \
               --build-dir "$tmp/pqcard-fw" \
               --out "$tmp/out-signed"
             (cd "$tmp/pqcard-fw" && esptool --chip esp32s2 merge-bin -o "$tmp/unsigned-check.bin" @flash_args)
             (cd "$tmp/out-signed" && esptool --chip esp32s2 merge-bin -o "$tmp/signed-check.bin" @flash_args)
+
+            # Lockdown (HMAC BLOCK_KEY3 + Secure Boot v2) archive
+            unzip -d "$tmp/pqcard-fw-lockdown" "dist/pqcard-firmware-lockdown-${RELEASE_TAG}.zip"
+            grep -q "^CONFIG_SECURE_BOOT_V2_ENABLED=y$" "$tmp/pqcard-fw-lockdown/sdkconfig"
+            python3 -m pqcard.bringup export \
+              --keys "$tmp/keys" \
+              --build-dir "$tmp/pqcard-fw-lockdown" \
+              --out "$tmp/out-lockdown-signed"
+            espsecure verify-signature --version 2 --keyfile "$tmp/keys/secure_boot_signing_key.pem" \
+              "$tmp/out-lockdown-signed/bootloader.signed.bin"
+            espsecure verify-signature --version 2 --keyfile "$tmp/keys/secure_boot_signing_key.pem" \
+              "$tmp/out-lockdown-signed/pico_openpgp.signed.bin"
+            (cd "$tmp/out-lockdown-signed" && esptool --chip esp32s2 merge-bin -o "$tmp/lockdown-signed-check.bin" @flash_args)
           '
 
       - name: Upload workflow artifact
@@ -154,28 +187,30 @@ jobs:
           set -euo pipefail
           tag="${RELEASE_TAG}"
           archive="dist/pqcard-firmware-${tag}.zip"
+          lockdown_archive="dist/pqcard-firmware-lockdown-${tag}.zip"
           sums="dist/SHA256SUMS"
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${tag}" "${archive}" "${sums}" \
+            gh release upload "${tag}" "${archive}" "${lockdown_archive}" "${sums}" \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
           else
             notes=$(cat <<EOF
           ## Firmware artifacts
 
-          ESP32-S2 (LOLIN S2 Mini) A/B OTA firmware built with \`firmware/build.sh\` (\`OPENPGP_HMAC_KEY_ID\` unset, software storage fallback, \`PQCARD_APP_VERSION=${APP_VERSION}\`).
+          ESP32-S2 (LOLIN S2 Mini) unsigned BYOK A/B OTA firmware built with \`firmware/build.sh\` (\`PQCARD_APP_VERSION=${APP_VERSION}\`). Sign with your own per-device key bundle via \`pqcard export\`, \`pqcard update\`, or \`pqcard lockdown\`.
 
-          - \`pqcard-firmware-${tag}.zip\` — unsigned build artifacts (\`bootloader/bootloader.bin\`, \`partition_table/partition-table.bin\`, \`ota_data_initial.bin\`, \`pico_openpgp.bin\`, \`flash_args\`)
-          - \`SHA256SUMS\` — SHA-256 checksum covering the archive
+          - \`pqcard-firmware-${tag}.zip\` — **soft** (zero-eFuse software storage fallback, \`OPENPGP_HMAC_KEY_ID\` unset): \`bootloader/bootloader.bin\`, \`partition_table/partition-table.bin\`, \`ota_data_initial.bin\`, \`pico_openpgp.bin\`, \`flash_args\`
+          - \`pqcard-firmware-lockdown-${tag}.zip\` — **lockdown** (\`PQCARD_LOCKDOWN=1\`, \`OPENPGP_HMAC_KEY_ID=3\`, \`CONFIG_SECURE_BOOT_V2_ENABLED=y\`, external BYOK signing, no eFuse auto-burn): same artifacts plus \`sdkconfig\` for automatic RSA-3072 signing in \`pqcard lockdown\`
+          - \`SHA256SUMS\` — SHA-256 checksums covering both archives
 
-          See [docs/ONBOARDING.md](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/ONBOARDING.md) for verification, signing (\`pqcard export\`), initial flashing, and CCID A/B OTA updates (\`pqcard update\`).
+          See [docs/ONBOARDING.md](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/ONBOARDING.md) for verification, signing (\`pqcard export\`), CCID A/B OTA updates (\`pqcard update\`), and Phase 1/2 eFuse lockdown (\`pqcard lockdown\`).
           EOF
             )
             prerelease_flag=()
             if [[ "${tag}" == *-* ]]; then
               prerelease_flag+=(--prerelease)
             fi
-            gh release create "${tag}" "${archive}" "${sums}" \
+            gh release create "${tag}" "${archive}" "${lockdown_archive}" "${sums}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "PQCARD ${tag}" \
               --notes "${notes}" \

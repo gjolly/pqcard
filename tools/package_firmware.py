@@ -34,6 +34,17 @@ ARCHIVE_FILES: tuple[str, ...] = (
     "pico_openpgp.bin",
 )
 
+LOCKDOWN_ARCHIVE_FILES: tuple[str, ...] = (
+    "bootloader/bootloader.bin",
+    "flash_args",
+    "ota_data_initial.bin",
+    "partition_table/partition-table.bin",
+    "pico_openpgp.bin",
+    "sdkconfig",
+)
+
+VALID_FLAVORS: tuple[str, ...] = ("soft", "lockdown")
+
 # Fixed timestamp for deterministic zip packaging.
 ZIP_EPOCH: tuple[int, int, int, int, int, int] = (2026, 1, 1, 0, 0, 0)
 
@@ -106,17 +117,66 @@ def parse_flash_args(flash_args_text: str) -> dict[int, str]:
     return entries
 
 
-def validate_build_dir(build_dir: Path, expected_version: str | None) -> str:
+def archive_files_for_flavor(flavor: str) -> tuple[str, ...]:
+    if flavor == "soft":
+        return ARCHIVE_FILES
+    if flavor == "lockdown":
+        return LOCKDOWN_ARCHIVE_FILES
+    raise PackageError(
+        f"invalid firmware flavor {flavor!r} (expected one of {VALID_FLAVORS})"
+    )
+
+
+def archive_name_for_flavor(tag: str, flavor: str) -> str:
+    if flavor == "soft":
+        return f"pqcard-firmware-{tag}.zip"
+    if flavor == "lockdown":
+        return f"pqcard-firmware-lockdown-{tag}.zip"
+    raise PackageError(
+        f"invalid firmware flavor {flavor!r} (expected one of {VALID_FLAVORS})"
+    )
+
+
+def validate_build_dir(
+    build_dir: Path, expected_version: str | None, *, flavor: str = "soft"
+) -> str:
     """Validate that ``build_dir`` contains the expected A/B OTA artifacts."""
     if not build_dir.is_dir():
         raise PackageError(f"build directory not found: {build_dir}")
 
-    for rel_path in ARCHIVE_FILES:
+    required_files = archive_files_for_flavor(flavor)
+    for rel_path in required_files:
         file_path = build_dir / rel_path
         if not file_path.is_file():
             raise PackageError(f"missing required build artifact: {file_path}")
         if file_path.stat().st_size == 0:
             raise PackageError(f"build artifact is empty: {file_path}")
+
+    if flavor == "lockdown":
+        sdkconfig_lines = set(
+            (build_dir / "sdkconfig").read_text(encoding="utf-8").splitlines()
+        )
+        for required_cfg in (
+            "CONFIG_SECURE_BOOT=y",
+            "CONFIG_SECURE_BOOT_V2_ENABLED=y",
+            "# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set",
+        ):
+            if required_cfg not in sdkconfig_lines:
+                raise PackageError(
+                    f"lockdown build sdkconfig missing required setting: {required_cfg}"
+                )
+        if "CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=y" in sdkconfig_lines:
+            raise PackageError(
+                "lockdown build sdkconfig must not enable CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC"
+            )
+    elif (build_dir / "sdkconfig").is_file():
+        sdkconfig_lines = set(
+            (build_dir / "sdkconfig").read_text(encoding="utf-8").splitlines()
+        )
+        if "CONFIG_SECURE_BOOT=y" in sdkconfig_lines:
+            raise PackageError(
+                "soft release build must not enable CONFIG_SECURE_BOOT (use --flavor lockdown)"
+            )
 
     flash_args_text = (build_dir / "flash_args").read_text(encoding="utf-8")
     actual_map = parse_flash_args(flash_args_text)
@@ -138,31 +198,47 @@ def validate_build_dir(build_dir: Path, expected_version: str | None) -> str:
     return actual_version
 
 
+def _update_sha256sums(sums_path: Path, zip_name: str, zip_sha256: str) -> None:
+    entries: dict[str, str] = {}
+    if sums_path.is_file():
+        for line in sums_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            parts = stripped.split(None, 1)
+            if len(parts) == 2:
+                entries[parts[1].lstrip("*")] = parts[0]
+    entries[zip_name] = zip_sha256
+    rendered = "".join(f"{entries[name]}  {name}\n" for name in sorted(entries))
+    sums_path.write_text(rendered, encoding="utf-8")
+
+
 def package_firmware(
     *,
     tag: str,
     build_dir: Path,
     out_dir: Path,
+    flavor: str = "soft",
     check_version: bool = True,
 ) -> tuple[Path, Path, str, str]:
-    """Create ``pqcard-firmware-<tag>.zip`` and ``SHA256SUMS`` in ``out_dir``.
+    """Create the release zip archive and update ``SHA256SUMS`` in ``out_dir``.
 
     Returns ``(zip_path, sums_path, zip_sha256, app_version)``.
     """
     expected_version = validate_tag(tag)
     app_version = validate_build_dir(
-        build_dir, expected_version if check_version else None
+        build_dir, expected_version if check_version else None, flavor=flavor
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    zip_name = f"pqcard-firmware-{tag}.zip"
+    zip_name = archive_name_for_flavor(tag, flavor)
     zip_path = out_dir / zip_name
     sums_path = out_dir / "SHA256SUMS"
 
     with zipfile.ZipFile(
         zip_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
     ) as archive:
-        for rel_path in ARCHIVE_FILES:
+        for rel_path in archive_files_for_flavor(flavor):
             data = (build_dir / rel_path).read_bytes()
             info = zipfile.ZipInfo(filename=rel_path, date_time=ZIP_EPOCH)
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -171,7 +247,7 @@ def package_firmware(
             archive.writestr(info, data)
 
     zip_sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-    sums_path.write_text(f"{zip_sha256}  {zip_name}\n", encoding="utf-8")
+    _update_sha256sums(sums_path, zip_name, zip_sha256)
     return zip_path, sums_path, zip_sha256, app_version
 
 
@@ -192,7 +268,13 @@ def main(argv: list[str] | None = None) -> int:
         "--out-dir",
         type=Path,
         required=True,
-        help="Output directory for pqcard-firmware-<tag>.zip and SHA256SUMS",
+        help="Output directory for firmware archive(s) and SHA256SUMS",
+    )
+    parser.add_argument(
+        "--flavor",
+        choices=VALID_FLAVORS,
+        default="soft",
+        help="Firmware flavor: 'soft' (zero-eFuse fallback, default) or 'lockdown' (HMAC BLOCK_KEY3 + Secure Boot v2)",
     )
     parser.add_argument(
         "--skip-version-check",
@@ -206,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
             tag=args.tag,
             build_dir=args.build_dir,
             out_dir=args.out_dir,
+            flavor=args.flavor,
             check_version=not args.skip_version_check,
         )
     except PackageError as error:

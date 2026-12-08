@@ -492,6 +492,8 @@ def main() -> int:
     (staged_build / "partition_table").mkdir(parents=True)
     src = args.lockdown_build_dir.resolve()
     shutil.copy2(src / "flash_args", staged_build / "flash_args")
+    if (src / "sdkconfig").is_file():
+        shutil.copy2(src / "sdkconfig", staged_build / "sdkconfig")
     shutil.copy2(
         src / "bootloader/bootloader.bin",
         staged_build / "bootloader/bootloader.bin",

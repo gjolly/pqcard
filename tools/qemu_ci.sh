@@ -13,6 +13,7 @@
 #   flash     Run ROM USB esptool write-flash + return to CCID + key persistence
 #   ota       Run full 8-step CCID A/B dual-signature OTA + power-loss + rollback matrix
 #   efuse     Run Phase 1 HMAC eFuse lockdown, status, persistence & soft-reset matrix
+#   sb        Run full Secure Boot v2 staged lockdown (2a/2b), rejection & OTA matrix
 #
 # Environment overrides:
 #   QEMU_SRC        Local git checkout of ESP32-S2 QEMU (verified against nix/qemu-pin.json)
@@ -132,17 +133,55 @@ run_ota_matrix() {
 run_efuse_matrix() {
     local lockdown_build="$WORK/fw-lockdown"
     echo "==> Building PQCARD_LOCKDOWN=1 (OPENPGP_HMAC_KEY_ID=3) firmware"
-    if [[ ! -f "$lockdown_build/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+    if [[ ! -f "$lockdown_build/flash_args" || ! -f "$lockdown_build/bootloader/bootloader-signed.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        local ephem_key="$WORK/efuse-test-sb.pem"
+        if [[ ! -f "$ephem_key" ]]; then
+            espsecure generate-signing-key --version 2 --scheme rsa3072 "$ephem_key"
+        fi
         PQCARD_FORCE_STAGE=1 PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 \
+            PQCARD_SIGNING_KEY="$ephem_key" \
             BUILD_DIR="$lockdown_build" bash "$ROOT/firmware/build.sh"
     fi
     local lockdown_flash="$WORK/pqcard-lockdown-4mb.bin"
-    (cd "$lockdown_build" && esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$lockdown_flash" @flash_args)
+    esptool --chip esp32s2 merge-bin --fill-flash-size 4MB -o "$lockdown_flash" \
+        --flash-mode dio --flash-freq 80m --flash-size 4MB \
+        0x1000 "$lockdown_build/bootloader/bootloader-signed.bin" \
+        0x10000 "$lockdown_build/partition_table/partition-table.bin" \
+        0x18000 "$lockdown_build/ota_data_initial.bin" \
+        0x20000 "$lockdown_build/pico_openpgp-signed.bin"
     python3 "$ROOT/tools/qemu/test_pqcard_efuse.py" \
         "$WORK/run-efuse-$RUN_ID" \
         --soft-flash "$FLASH_IMG" \
         --lockdown-flash "$lockdown_flash" \
         --lockdown-build-dir "$lockdown_build" \
+        --qemu-build "$QEMU_BUILD"
+}
+
+run_sb_matrix() {
+    local sb_v1_build="$WORK/fw-sb-v1"
+    local sb_v2_build="$WORK/fw-sb-v2"
+    local sb_crash_build="$WORK/fw-sb-crash"
+    echo "==> Building Secure Boot v2 lockdown v1 (0.5.0), v2 (0.5.1), and crash (0.5.2-crash) images"
+    if [[ ! -f "$sb_v1_build/flash_args" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 PQCARD_APP_VERSION="0.5.0" \
+            BUILD_DIR="$sb_v1_build" bash "$ROOT/firmware/build.sh"
+    fi
+    if [[ ! -f "$sb_v2_build/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 PQCARD_APP_VERSION="0.5.1" \
+            BUILD_DIR="$sb_v2_build" bash "$ROOT/firmware/build.sh"
+    fi
+    if [[ ! -f "$sb_crash_build/pico_openpgp.bin" || "${PQCARD_REBUILD_FW:-0}" == "1" ]]; then
+        PQCARD_FORCE_STAGE=1 PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 PQCARD_APP_VERSION="0.5.2-crash" \
+            PQCARD_TEST_CRASH_ON_BOOT=1 BUILD_DIR="$sb_crash_build" bash "$ROOT/firmware/build.sh"
+    fi
+    python3 "$ROOT/tools/qemu/test_pqcard_sb.py" \
+        "$WORK/run-sb-$RUN_ID" \
+        --soft-flash "$FLASH_IMG" \
+        --v1-build-dir "$sb_v1_build" \
+        --v1-version "0.5.0" \
+        --v2-app "$sb_v2_build/pico_openpgp.bin" \
+        --v2-version "0.5.1" \
+        --crash-app "$sb_crash_build/pico_openpgp.bin" \
         --qemu-build "$QEMU_BUILD"
 }
 
@@ -177,6 +216,9 @@ case "$TARGET" in
     efuse)
         run_efuse_matrix
         ;;
+    sb)
+        run_sb_matrix
+        ;;
     default|all)
         python3 "$ROOT/tools/qemu/test_pqcard_boot.py" \
             "$WORK/run-boot-$RUN_ID" \
@@ -196,9 +238,10 @@ case "$TARGET" in
             --qemu-build "$QEMU_BUILD"
         run_ota_matrix
         run_efuse_matrix
+        run_sb_matrix
         ;;
     *)
-        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash, ota, efuse)" >&2
+        echo "Unknown target: $TARGET (expected: default, boot, rom-usb, normal, flash, ota, efuse, sb)" >&2
         exit 2
         ;;
 esac

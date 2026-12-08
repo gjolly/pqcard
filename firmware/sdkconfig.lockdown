@@ -3,14 +3,20 @@
 # Enables Secure Boot v2 (RSA-3072) verification in both the second-stage
 # bootloader and app OTA path (esp_ota_end) while keeping build outputs
 # unsigned by default (BYOK external signing via pqcard export, pqcard update,
-# or PQCARD_SIGNING_KEY). Never burns eFuses at build or boot (the bootloader
-# auto-burn hook is disabled by bootloader_components/pqcard_sb_guard so all
-# eFuse burns stay explicitly host-controlled via `pqcard lockdown`).
+# or PQCARD_SIGNING_KEY).
+#
+# Never burns eFuses at build or boot:
+# - The bootloader auto-burn hook is disabled by bootloader_components/pqcard_sb_guard.
+# - CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y prevents ESP-IDF's app startup
+#   (esp_efuse_startup.c) from auto-burning ENABLE_SECURITY_DOWNLOAD during
+#   Phase 1 or Stage 2a rehearsal; ENABLE_SECURITY_DOWNLOAD, SECURE_BOOT_EN,
+#   HARD_DIS_JTAG, SOFT_DIS_JTAG, and WR_DIS_RD_DIS are all burned explicitly
+#   in one atomic host batch by `pqcard lockdown --stage 2b`.
 CONFIG_SECURE_BOOT=y
 CONFIG_SECURE_BOOT_V2_ENABLED=y
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
 CONFIG_SECURE_BOOT_FLASH_BOOTLOADER_DEFAULT=y
-CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y
+CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y
 CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=n
 CONFIG_SECURE_BOOT_ALLOW_JTAG=n
 CONFIG_SECURE_BOOT_V2_ALLOW_EFUSE_RD_DIS=n

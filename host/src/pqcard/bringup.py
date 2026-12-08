@@ -17,7 +17,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, TextIO, cast
+from typing import TYPE_CHECKING, Literal, Protocol, TextIO, cast
 
 from . import __version__, export, keyfile, keys, update
 from . import encoding as pqc
@@ -175,6 +175,7 @@ class LockdownArgs(Protocol):
     keys_path: Path
     identity: Path | None
     port: str
+    stage: Literal["phase1", "2a", "2b"]
     plan: bool
     confirm: bool
     serial: str | None
@@ -1043,7 +1044,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     lock = commands.add_parser(
         "lockdown",
-        help="plan or execute Phase 1 eFuse provisioning (HMAC_UP + reserved FE key)",
+        help="plan or execute staged eFuse provisioning (phase1, 2a, 2b)",
+    )
+    lock.add_argument(
+        "--stage",
+        choices=("phase1", "2a", "2b"),
+        default="phase1",
+        help=(
+            "lockdown stage: 'phase1' (HMAC_UP + FE key), "
+            "'2a' (Secure Boot digest + revoke slots 1-2 + signed rehearsal, SECURE_BOOT_EN=0), "
+            "or '2b' (irreversible SECURE_BOOT_EN + SDM + JTAG disable)"
+        ),
     )
     lock.add_argument(
         "--keys",
@@ -1264,6 +1275,7 @@ def command_lockdown(raw_args: object) -> int:
         keys_path=args.keys_path,
         port=args.port,
         confirm=args.confirm,
+        stage=args.stage,
         serial=args.serial,
         confirm_phrase=args.confirm_phrase,
         identity=args.identity,
@@ -1286,6 +1298,7 @@ def command_lockdown(raw_args: object) -> int:
         bm = result.plan.block_map
         print("\nPost-burn espefuse summary:")
         for label, idx in (
+            ("SB0", bm["secure_boot_digest"]),
             ("HMAC", bm["hmac_up"]),
             ("FE1", bm["flash_encryption_key_1"]),
             ("FE2", bm["flash_encryption_key_2"]),
@@ -1296,7 +1309,11 @@ def command_lockdown(raw_args: object) -> int:
                 f"rd_dis={not blk.readable} wr_dis={not blk.writeable} "
                 f"purpose_wr_dis={not blk.purpose_writeable}"
             )
-        print(f"  SPI_BOOT_CRYPT_CNT={ps.crypt_cnt} (FE disabled)")
+        print(
+            f"  SPI_BOOT_CRYPT_CNT={ps.crypt_cnt} (FE disabled) "
+            f"SECURE_BOOT_EN={int(ps.secure_boot_enabled)} "
+            f"REVOKE={tuple(int(v) for v in ps.sb_key_revoke)}"
+        )
     if result.ccid_status is not None:
         print("\nPost-reboot CCID status:")
         print(format_status(result.ccid_status))

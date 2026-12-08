@@ -89,17 +89,21 @@ Non-claim:
 - Secure boot disables the ROM USB stack on ESP32-S2. Firmware updates after
   lockdown require UART0 unless an application-level USB update path is added.
 
-### Phase 3: Flash encryption (deferred)
+### Phase 3: Flash encryption (active in unified lockdown)
 
-Claim, when eventually enabled:
+Claim (active after unified `pqcard lockdown --confirm`, `SPI_BOOT_CRYPT_CNT=7`):
 
-- All flash contents are encrypted at rest.
-- Data partitions cannot be forged, only replayed.
+- All flash contents (`bootloader`, `partition-table`, `otadata`, `ota_0`/`ota_1`, and `part0` marked `encrypted`) are encrypted at rest with Release XTS-AES-256 (`BLOCK_KEY1`/`BLOCK_KEY2`).
+- `part0` metadata, public keys, PIN verifiers, and retry counters are confidential at rest against raw SPI flash dumps.
+- Data partitions cannot be forged without the per-device XTS-AES-256 key, only replayed.
+- Routine CCID A/B OTA updates (`pqcard update`) continue to send plaintext dual-signed images which `esp_ota_write()` encrypts in hardware; offline UART0 recovery uses `pqcard export --encrypt`.
 
-Non-claim:
+Non-claim / residual risks:
 
-- Flash encryption does not prevent replay or provide freshness.
-- Flash encryption does not protect against code execution.
+- Flash encryption does not prevent physical flash replay or provide freshness (e.g., replaying an older `part0` snapshot to reset PIN retry counters).
+- Flash encryption does not protect against code execution or physical tamper/side-channel attacks.
+- Under the BYOK model, whoever holds the owner's RSA-3072 Secure Boot key (and an update path) can sign modified firmware; see `README.md` (`## Limitations`).
+- On boards without exposed UART0 (`GPIO43`/`GPIO44`) such as the LOLIN S2 Mini, CCID `pqcard update` is the only update path once `SECURE_BOOT_EN=1` disables USB ROM download.
 
 ## 3. eFuse map
 

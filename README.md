@@ -40,7 +40,7 @@ ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 | Guide | What it covers |
 | --- | --- |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install host tools (`pqcard`, `pqcard-agent`, `pcscd`, `esptool`, `openssl` 3.5+, `age`, `pinentry`) on **Ubuntu / Debian** and **NixOS** |
-| [docs/ONBOARDING.md](docs/ONBOARDING.md) | Generate & back up your per-device key bundle, download/sign/flash the initial release, provision the ML-DSA-87 update key, run **CCID A/B OTA updates**, and execute staged **Phase 1 HMAC / Phase 2 Secure Boot v2 lockdown** |
+| [docs/ONBOARDING.md](docs/ONBOARDING.md) | Generate & back up your per-device key bundle, download/sign/flash the initial release, provision the ML-DSA-87 update key, run **CCID A/B OTA updates**, and execute unified **HMAC + Secure Boot v2 + Release Flash Encryption lockdown** |
 | [docs/USAGE.md](docs/USAGE.md) | Quick start, creating/importing/deleting SSH keys, running `pqcard-agent` as a user service, PIN/BOOT approval, and OpenSSH compatibility |
 | [docs/BUILD.md](docs/BUILD.md) | Build the ESP32-S2 firmware from source on NixOS, inspect/back up flash, and run local checks (`nix run .#check`, `nix run .#qemu-ci`, CodeQL) |
 
@@ -85,7 +85,8 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 - **Non-exportability is enforced by firmware, not hardware isolation.** The ESP32-S2 is a general-purpose MCU, not a dedicated secure element with isolated hardware key slots for ML-DSA, EdDSA, or ECDSA. Private keys are encrypted in flash with a symmetric key derived from the chip's read-protected `HMAC_UP` eFuse and the PIN-wrapped DEK, and the CPU decrypts them into RAM when signing.
 - **Whoever holds the firmware signing keys can extract card keys.** Under the BYOK Secure Boot model, anyone with access to the device's RSA-3072 Secure Boot key (and an update path, such as UART0 or CCID OTA with the ML-DSA-87 update key and PW3) can sign and flash a modified firmware that returns the decrypted private keys when the PIN is entered—or dumps the eFuse-derived storage root (`_otp_key_1`) to brute-force the PIN offline without retry limits. Treat your key bundle (`.tar.age`) with the same care as your private keys. The only way to prevent even the owner from doing this is to destroy the Secure Boot signing key after lockdown, which permanently prevents future firmware updates.
 - **No physical tamper or side-channel hardening.** Unlike a certified smartcard secure element, an ESP32-S2 does not provide active tamper meshes or hardware countermeasures against physical side-channel or fault-injection attacks.
-- **Flash encryption is currently off.** Even after Phase 1/2 lockdown, flash encryption is deferred (see [docs/SECURITY-PLAN.md](docs/SECURITY-PLAN.md)), so unencrypted metadata such as public keys, PIN verifiers, and retry counters remain readable and replayable with direct physical flash access.
+- **Flash encryption provides confidentiality at rest, not rollback/replay protection.** After unified lockdown (`pqcard lockdown --confirm`), Release XTS-AES-256 Flash Encryption (`SPI_BOOT_CRYPT_CNT=7`) encrypts the bootloader, partition table, OTA app slots, and `part0` (including metadata, PIN verifiers, and retry counters) at rest. However, XTS-AES does not prevent an attacker with direct physical SPI flash access from replaying an older `part0` snapshot (for example, to reset PIN retry counters).
+- **No-UART recovery caveat on LOLIN S2 Mini.** Once `SECURE_BOOT_EN=1` is burned, ESP32-S2 USB ROM download is permanently disabled. `DIS_DOWNLOAD_MODE` is not burned, so UART0 Secure Download Mode (`pqcard export --encrypt` + `esptool --no-stub`) remains available on boards that expose UART0 (`GPIO43`/`GPIO44`), but on a LOLIN S2 Mini without exposed UART0 pads, CCID `pqcard update` is the only remaining update path.
 
 ## Repository layout
 
@@ -110,6 +111,7 @@ ML-DSA signs `m'` with `ctx = label`; EdDSA signs `m'` directly; ECDSA signs `m'
 - [`docs/OTA-VALIDATION.md`](docs/OTA-VALIDATION.md): QEMU and physical LOLIN S2 Mini OTA validation results.
 - [`docs/EFUSE-VALIDATION.md`](docs/EFUSE-VALIDATION.md): Phase 1 HMAC eFuse lockdown QEMU and physical validation results.
 - [`docs/SB-VALIDATION.md`](docs/SB-VALIDATION.md): Phase 2 Secure Boot v2 QEMU validation matrix, error codes, and physical checklist.
+- [`docs/FE-VALIDATION.md`](docs/FE-VALIDATION.md): Unified Flash Encryption + Secure Boot v2 QEMU validation matrix, raw flash ciphertext checks, and physical S2 Mini checklist.
 - [`docs/M1-VALIDATION.md`](docs/M1-VALIDATION.md), [`docs/M2-VALIDATION.md`](docs/M2-VALIDATION.md), [`docs/M3-VALIDATION.md`](docs/M3-VALIDATION.md): milestone hardware validation records.
 - [`docs/STATIC-ANALYSIS.md`](docs/STATIC-ANALYSIS.md): local and CI checks, baseline and suppression policy.
 - [`docs/QEMU-CI.md`](docs/QEMU-CI.md): headless ESP32-S2 QEMU + Linux KVM USB/IP test harness.

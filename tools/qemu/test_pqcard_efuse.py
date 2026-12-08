@@ -57,6 +57,7 @@ done
 PIN_EOF
 chmod +x /work/fake-pinentry.sh
 export PQCARD_PINENTRY=/work/fake-pinentry.sh
+export PYTHONPATH="/work/pylib${PYTHONPATH:+:$PYTHONPATH}"
 
 run_no_tty() {
   python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, start_new_session=True).returncode)' "$@"
@@ -288,9 +289,9 @@ printf '%s\n' "$LOCK_STATUS"
 printf '%s\n' "$LOCK_STATUS" | grep -q "build=lockdown hmac_key_id=3"
 printf '%s\n' "$LOCK_STATUS" | grep -q "hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)"
 printf '%s\n' "$LOCK_STATUS" | grep -q "fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)"
-printf '%s\n' "$LOCK_STATUS" | grep -q "crypt_cnt=0(disabled)"
-printf '%s\n' "$LOCK_STATUS" | grep -q "secure_boot=disabled digests=0:absent,1:absent,2:absent"
-printf '%s\n' "$LOCK_STATUS" | grep -q "secure_download=disabled jtag=enabled"
+printf '%s\n' "$LOCK_STATUS" | grep -q "crypt_cnt=7(enabled)"
+printf '%s\n' "$LOCK_STATUS" | grep -q "secure_boot=enabled digests=0:present,1:revoked,2:revoked"
+printf '%s\n' "$LOCK_STATUS" | grep -q "secure_download=enabled jtag=hard+soft-disabled"
 echo "PASS_LOCKDOWN_STATUS: lockdown CCID security status verified"
 
 if pqcard --reader "$READER" list | grep -q "pre-lockdown"; then
@@ -431,7 +432,10 @@ def check_unprovisioned_lockdown_boot_rejected(
         while time.monotonic() < deadline:
             if uart_log.is_file():
                 text = uart_log.read_text(encoding="utf-8", errors="replace")
-                if "ESP_ERR_INVALID_STATE" in text:
+                if (
+                    "ESP_ERR_INVALID_STATE" in text
+                    or "refusing bootloader auto-burn" in text
+                ):
                     matched = True
                     break
             time.sleep(0.2)
@@ -442,10 +446,13 @@ def check_unprovisioned_lockdown_boot_rejected(
                 else "<empty>"
             )
             raise AssertionError(
-                "Lockdown firmware did not abort with ESP_ERR_INVALID_STATE on "
-                f"unprovisioned efuse.bin. UART tail:\n{tail}"
+                "Lockdown firmware did not refuse boot on unprovisioned efuse.bin. "
+                f"UART tail:\n{tail}"
             )
-        print("PASS_UNPROVISIONED_REJECTED: lockdown firmware rejected zero eFuses (ESP_ERR_INVALID_STATE)")
+        assert efuse_zero.read_bytes() == b"\x00" * 4096, (
+            "Bootloader auto-burned eFuses on unprovisioned board!"
+        )
+        print("PASS_UNPROVISIONED_REJECTED: lockdown firmware rejected zero eFuses without auto-burning")
     finally:
         proc.terminate()
         try:
@@ -504,6 +511,10 @@ def main() -> int:
     )
     shutil.copy2(src / "ota_data_initial.bin", staged_build / "ota_data_initial.bin")
     shutil.copy2(src / "pico_openpgp.bin", staged_build / "pico_openpgp.bin")
+    root_dir = Path(__file__).resolve().parents[2]
+    shutil.copytree(
+        root_dir / "host" / "src" / "pqcard", session.out / "pylib" / "pqcard"
+    )
 
     try:
         session.start_ctl()

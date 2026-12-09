@@ -1,8 +1,8 @@
 # PQCARD: post-quantum SSH keys on a USB smart card
 
-The world is changing rapidly. Trusted cryptographic primitives are failing on us, and agents are taking ownership of our laptops. We need a way to store PQC keys outside an agent's reach, but very few hardware security modules implement them. This project turns a cheap ESP32-S2 board into a secure enclave that holds your keys and signs payloads without ever allowing them to be extracted from the device.
+PQCARD turns an inexpensive ESP32-S2 board into a USB smart card for storing post-quantum SSH keys off-host. Very few hardware security modules currently support post-quantum signature algorithms, yet keeping private keys off a general-purpose laptop—out of reach of local software and autonomous agents—remains important. PQCARD holds your keys on the device and signs payloads on-card without exposing the private key material.
 
-The target use case is limited to OpenSSH for now, with three signing methods:
+PQCARD exposes three SSH key types.
 
 - `ssh-mldsa44-ed25519` (ML-DSA-44 + Ed25519)
 - `ssh-mldsa87-p384` (ML-DSA-87 + ECDSA P-384)
@@ -16,7 +16,7 @@ The target use case is limited to OpenSSH for now, with three signing methods:
 - `ssh-mldsa87-p384` is implemented upstream but is not enabled by default; it needs a build containing commit `fc6f265302adcbf88c5b4273e9cc9f4e5f81ab94` (or the 10.6p2 backport linked below).
 - `ecdsa-sha2-nistp521` is a standard RFC 5656 key type that stock OpenSSH and GitHub already accept.
 
-The card also implements ML-DSA-44/65/87 and Ed25519/Ed448/ECDSA P-256/P-384/P-521 internally, but it only exposes composite algorithms that upstream OpenSSH can verify (plus the transitional standalone P-521 key). If upstream adopts another composite using the same primitives, adding it is a host-side mapping change, not a firmware rewrite.
+The card also implements ML-DSA-44/65/87 and Ed25519/Ed448/ECDSA P-256/P-384/P-521 internally, but it only exposes composite algorithms that upstream OpenSSH can verify (plus the transitional standalone P-521 key). A future SSH composite can be added through a host-side mapping if it uses the primitives and signing format the firmware already supports.
 
 The private keys never leave the card. A small host agent exposes them through `SSH_AUTH_SOCK`, so with the agent running, normal OpenSSH tools can use them:
 
@@ -26,6 +26,16 @@ ssh-add ~/.ssh/id_mldsa87_p384   # import an existing key into the card
 ssh user@host                    # authenticate with a card key
 ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 ```
+
+## Why this project exists
+
+PQCARD lets OpenSSH use post-quantum composite keys while the card holds the private keys and performs the signing. `pqcard-agent` connects the card to OpenSSH through the SSH agent protocol. GnuPG can still use the same device as a conventional OpenPGP card, including with P-521 in the standard OpenPGP slots.
+
+1. **OpenPGP packets and smart-card commands are specified separately.** RFC 9980 defines post-quantum OpenPGP packet formats and algorithm IDs. The OpenPGP Card specification v3.4.1 leaves ML-DSA and ML-KEM card formats unspecified, including algorithm attributes (`C1`–`C3`), composite key encodings for public-key reads (`7F49`) and imports (`4D`), and ML-DSA signing inputs for `PSO:CDS` and `INTERNAL AUTHENTICATE`. Putting custom attributes into the standard slots could disrupt existing tools such as `gpg --card-status`. See [RFC 9980](https://www.rfc-editor.org/rfc/rfc9980.html) and the [OpenPGP Card specification](https://www.gnupg.org/ftp/specs/OpenPGP-smart-card-application-3.4.1.pdf).
+2. **OpenPGP and SSH use different algorithm pairs.** RFC 9980 pairs ML-DSA-65 with Ed25519 (ID 30) and ML-DSA-87 with Ed448 (ID 31). The SSH composite schemes supported by PQCARD pair ML-DSA-44 with Ed25519 (`ssh-mldsa44-ed25519`) and ML-DSA-87 with ECDSA P-384 (`ssh-mldsa87-p384`). Changing the encoding of a signature cannot change the algorithms that produced it. See [RFC 9980 §5.1](https://www.rfc-editor.org/rfc/rfc9980.html#section-5.1) and the [SSH composite signatures draft](https://datatracker.ietf.org/doc/html/draft-ietf-sshm-composite-sigs).
+3. **The ML-DSA signing context must match.** RFC 9980 uses an empty FIPS 204 context (`ctx`). SSH composite signing uses the algorithm label as the ML-DSA context, for example `COMPSIG-MLDSA44-Ed25519-SHA512`. Even if both protocols used the same algorithm pair, the context is part of the signing operation, so the agent cannot convert an OpenPGP signature into a valid SSH signature. See [RFC 9980 §5.1.2](https://www.rfc-editor.org/rfc/rfc9980.html#section-5.1.2) and the [PQCARD signing protocol](docs/PROTOCOL.md#23-message-representative).
+
+`pqcard-agent` uses PC/SC to reach dedicated SSH key slots through vendor commands (`0x70`–`0x73`) on the same USB CCID interface. When interoperable post-quantum OpenPGP card formats are available, the firmware can reuse its existing signing primitives in the standard `pico-openpgp` command path independently of the SSH slots. See the [card firmware design](docs/PROTOCOL.md#3-card-firmware-design).
 
 ## What you need
 
@@ -85,6 +95,10 @@ Bug reports and security disclosures are welcome and may be reviewed or addresse
 - **No physical tamper or side-channel hardening.** Unlike a certified smartcard secure element, an ESP32-S2 does not provide active tamper meshes or hardware countermeasures against physical side-channel or fault-injection attacks.
 - **Flash encryption provides confidentiality at rest, not rollback/replay protection.** After hardware lockdown (`pqcard lockdown --confirm`), Release XTS-AES-256 Flash Encryption (`SPI_BOOT_CRYPT_CNT=7`) encrypts the bootloader, partition table, OTA app slots, and `part0` (including metadata, PIN verifiers, and retry counters) at rest. However, XTS-AES does not prevent an attacker with direct physical SPI flash access from replaying an older `part0` snapshot (for example, to reset PIN retry counters).
 - **No-UART recovery caveat on LOLIN S2 Mini.** Once `SECURE_BOOT_EN=1` is burned, ESP32-S2 USB ROM download is permanently disabled. `DIS_DOWNLOAD_MODE` is not burned, so UART0 Secure Download Mode (`pqcard export --encrypt` + `esptool --no-stub`) remains available on boards that expose UART0 (`GPIO43`/`GPIO44`), but on a LOLIN S2 Mini without exposed UART0 pads, CCID `pqcard update` is the only remaining update path.
+
+## ESP32-S2 QEMU emulation
+
+Building and testing PQCARD involved implementing [an ESP32-S2 machine in QEMU](https://github.com/gjolly/qemu/blob/esp-develop/docs/system/xtensa/esp32s2.rst). It enables headless end-to-end testing of the firmware—including USB CCID, ROM flashing, A/B OTA updates, eFuse lockdown, Flash Encryption, and Secure Boot v2—without physical hardware. See [docs/QEMU-CI.md](docs/QEMU-CI.md) for details on the emulation setup and CI test suite.
 
 ## License
 

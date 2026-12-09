@@ -39,8 +39,8 @@ nix run .#qemu-ci -- rom-usb   # Linux KVM USB/IP ROM 303a:0002 enumeration, esp
 nix run .#qemu-ci -- normal    # Full CCID 2e8a:10ff + pqcard-agent + BOOT signing + 0x6600
 nix run .#qemu-ci -- flash     # ROM USB esptool write-flash + return to CCID + key persistence
 nix run .#qemu-ci -- ota       # Full 8-step CCID A/B dual-signature OTA + power-loss + rollback matrix
-nix run .#qemu-ci -- efuse     # Unified lockdown, status, persistence & soft-reset matrix
-nix run .#qemu-ci -- fe        # Unified FE + SBv2 lockdown (virgin & Phase-1-locked), ciphertext, export --encrypt & OTA matrix
+nix run .#qemu-ci -- efuse     # Hardware lockdown, status, persistence & soft-reset matrix
+nix run .#qemu-ci -- fe        # Full FE + SBv2 lockdown (virgin & pre-provisioned HMAC-only boards), ciphertext, export --encrypt & OTA matrix
 nix run .#qemu-ci -- sb        # Alias for 'fe'
 ```
 
@@ -72,5 +72,5 @@ Build outputs and per-run logs are written under `build-qemu-ci/` (git-ignored).
 | Unmodified `pqcard-agent --list-readers`, CCID APDU exchange, `ssh-mldsa44-ed25519` keygen, BOOT-approved signing + verify, and `0x6600` timeout | `nix run .#qemu-ci -- normal` | **PASS** |
 | ROM USB `esptool write-flash @flash_args`, return to CCID `2e8a:10ff`, slot-0 key persistence, and post-flash BOOT-approved signing | `nix run .#qemu-ci -- flash` | **PASS** |
 | CCID A/B dual-signature OTA matrix: key provisioning, wrong ML-DSA rejection before slot erase, altered/corrupt image rejection, mid-write power loss, `0.4.0 -> 0.4.1` slot switch (589 KB in 13.9 s), and crash-on-boot rollback | `nix run .#qemu-ci -- ota` | **PASS** |
-| Unified HMAC + FE + SBv2 lockdown & soft-reset matrix: unprovisioned lockdown boot rejection without auto-burning eFuses, `pqcard lockdown --plan/--confirm`, `pqcard status` (`crypt_cnt=7(enabled)`, `secure_boot=enabled`), `keygen`/`import`/`pin change`/BOOT-approved sign/reboot persistence on encrypted `part0`, and PW3 `pqcard reset` preserving PINs & ML-DSA-87 update key | `nix run .#qemu-ci -- efuse` | **PASS** |
-| Unified Flash Encryption + Secure Boot v2 E2E matrix: virgin board & already-Phase-1-locked board -> single `pqcard lockdown --confirm`, raw flash ciphertext inspection (`bootloader`, `partition-table`, `ota_0`, `ota_1`, `part0`), `pqcard export --encrypt` QEMU boot verification, unsigned/wrong-RSA (`0x6A80`) & wrong-ML-DSA (`0x6982`) CCID OTA rejection, hardware-encrypted dual-signed `0.6.0 -> 0.6.1` A/B switch, crash rollback (`0.6.2-crash -> 0.6.1`), SSH signing persistence, and SBv2 bootloader + ROM rejection of pre-encrypted wrong-RSA-key images | `nix run .#qemu-ci -- fe` | **PASS** |
+| Hardware lockdown & soft-reset matrix: unprovisioned lockdown boot rejection without auto-burning eFuses, `pqcard lockdown --plan/--confirm`, `pqcard status` (`crypt_cnt=7(enabled)`, `secure_boot=enabled`), `keygen`/`import`/`pin change`/BOOT-approved sign/reboot persistence on encrypted `part0`, and PW3 `pqcard reset` preserving PINs & ML-DSA-87 update key | `nix run .#qemu-ci -- efuse` | **PASS** |
+| Flash Encryption + Secure Boot v2 E2E matrix: virgin & pre-provisioned HMAC-only boards -> `pqcard lockdown --confirm`, raw flash ciphertext inspection (`bootloader`, `partition-table`, `ota_0`, `ota_1`, `part0`), `pqcard export --encrypt` QEMU boot verification, unsigned/wrong-RSA (`0x6A80`) & wrong-ML-DSA (`0x6982`) CCID OTA rejection, hardware-encrypted dual-signed A/B switch, crash rollback, SSH signing persistence, and SBv2 bootloader + ROM rejection of pre-encrypted wrong-RSA-key images | `nix run .#qemu-ci -- fe` | **PASS** |

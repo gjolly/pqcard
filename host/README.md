@@ -4,7 +4,7 @@ Python package for the PQCARD SSH agent and management CLI.
 
 ## Installation
 
-The main [project README](https://github.com/gjolly/pqcard#installation) covers installation. In short:
+The [installation guide](../docs/INSTALL.md) covers installation. In short:
 
 ```sh
 # Ubuntu / Debian

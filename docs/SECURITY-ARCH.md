@@ -1,6 +1,6 @@
 # PQCARD Security Architecture and Threat Model
 
-This document is the authoritative security architecture reference for PQCARD on ESP32-S2 (LOLIN S2 Mini). It defines the trust boundaries, what each hardware and software layer protects after unified lockdown (`pqcard lockdown --confirm`), explicit non-claims, and residual risks.
+This document is the authoritative security architecture reference for PQCARD on ESP32-S2 (LOLIN S2 Mini). It defines the trust boundaries, what each hardware and software layer protects after hardware lockdown (`pqcard lockdown --confirm`), the `DIS_DOWNLOAD_MODE` policy, explicit non-claims, and residual risks.
 
 > **Status:** PQCARD is a developer/research project and has not undergone an independent security audit.
 
@@ -8,22 +8,26 @@ This document is the authoritative security architecture reference for PQCARD on
 
 ## 1. Platform Model and Build Flavors
 
-PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified smartcard secure element). Two firmware flavors are built and published under a **Bring Your Own Keys (BYOK)** model — PQCARD never ships vendor-signed firmware:
+PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified smartcard secure element). Two firmware flavors are built and published under a **Bring Your Own Keys (BYOK)** model — PQCARD never ships vendor-signed or pre-encrypted firmware:
 
 | Flavor | Build flags | eFuses | Intended use |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **soft** (default) | `OPENPGP_HMAC_KEY_ID=` unset | Zero eFuses burned | Development, evaluation, and zero-eFuse onboarding |
-| **lockdown** | `PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_FLASH_ENC_ENABLED=y` (`AES256`, `RELEASE`) | Unified eFuse lockdown (`pqcard lockdown --confirm`) | Hardened deployment with hardware root of trust and encrypted flash |
+| **lockdown** | `PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_FLASH_ENC_ENABLED=y` (`AES256`, `RELEASE`) | Hardware lockdown (`pqcard lockdown --confirm`) | Hardened deployment with hardware root of trust and encrypted flash |
 
-Bootloader auto-burn hooks (`esp_secure_boot_v2_permanently_enable` and `esp_flash_encrypt_init`) are wrapped by `firmware/bootloader_components/pqcard_sb_guard` so firmware never burns eFuses autonomously at boot; all eFuse writes are performed explicitly by the host in a single verified ROM download session.
+### Build-time and boot-time safety guards
+
+- **No autonomous eFuse burns**: Bootloader auto-burn hooks (`esp_secure_boot_v2_permanently_enable` and `esp_flash_encrypt_init`) are wrapped by `firmware/bootloader_components/pqcard_sb_guard`, and `firmware/sdkconfig.lockdown` sets `CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y` so ESP-IDF app startup (`esp_efuse_startup.c`) never burns `ENABLE_SECURITY_DOWNLOAD` autonomously. All eFuse writes are performed explicitly by the host in one verified ROM download session via `pqcard lockdown --confirm`.
+- **Compile-time flavor isolation**: `soft` builds reject `CONFIG_SECURE_BOOT` and `CONFIG_SECURE_FLASH_ENC_ENABLED` at compile time (`firmware/sdk-efuse.patch`), and all builds refuse `CONFIG_SPIRAM` so private key material never touches external SPI RAM.
+- **Unprovisioned silicon refusal**: A `lockdown` build refuses to boot (`otp_platform_init()` returns `ESP_ERR_INVALID_STATE`) if `BLOCK_KEY3` is not provisioned with `HMAC_UP` and read/write/purpose protection.
 
 ---
 
-## 2. Layered Security Architecture (After Unified Lockdown)
+## 2. Layered Security Architecture (After Hardware Lockdown)
 
 ### Layer 1 — HMAC eFuse Storage Root (`BLOCK_KEY3`, `HMAC_UP`)
 
-- **Mechanism:** `pqcard lockdown --confirm` burns a fresh random 32-byte key into `BLOCK_KEY3` with purpose `HMAC_UP` and sets read, write, and purpose-write protection (`rd_dis`, `wr_dis`, `purpose_wr_dis`). The raw key is never stored off-chip. At boot, `otp_platform_init()` verifies the purpose and protection bits (refusing to boot on unprovisioned silicon) and derives `_otp_key_1` via `esp_hmac_calculate(3, "Pico OpenPGP ESP32-S2 storage root v1")`, which wraps the Pico OpenPGP storage DEK alongside the user PIN.
+- **Mechanism:** `pqcard lockdown --confirm` burns a fresh random 32-byte key into `BLOCK_KEY3` with purpose `HMAC_UP` and sets read, write, and purpose-write protection (`rd_dis`, `wr_dis`, `purpose_wr_dis`). The raw key is never stored off-chip. At boot, `otp_platform_init()` verifies the purpose and protection bits and derives `_otp_key_1` via `esp_hmac_calculate(3, "Pico OpenPGP ESP32-S2 storage root v1")`, which wraps the Pico OpenPGP storage DEK alongside the user PIN.
 - **Claims:**
   - Private SSH keys in `part0` are cryptographically bound to the physical chip; a raw SPI flash dump alone cannot decrypt private keys or brute-force PINs offline.
 - **Non-claims:**
@@ -60,7 +64,6 @@ Bootloader auto-burn hooks (`esp_secure_boot_v2_permanently_enable` and `esp_fla
 - **Trust boundary:**
   - Over USB CCID, an attacker must compromise **PW3 + ML-DSA-87 + RSA-3072** to install firmware.
   - Over UART0 Secure Download Mode (`ENABLE_SECURITY_DOWNLOAD=1`, `DIS_DOWNLOAD_MODE` not burned), the ESP32-S2 ROM bypasses application-level PW3 and ML-DSA-87 checks, but still enforces **RSA-3072** (Secure Boot v2) and **XTS-AES-256** (Flash Encryption, requiring pre-encrypted `pqcard export --encrypt` artifacts).
-  - On the LOLIN S2 Mini, UART0 (`GPIO43`/`GPIO44`) is not routed to board pads, so CCID `pqcard update` is the only practical update path after lockdown (see [SECURITY-PLAN.md](SECURITY-PLAN.md#12-dis_download_mode-evaluation-sb-07)).
   - Power loss mid-stream leaves the running slot untouched; a broken or crashing image automatically rolls back to the previous confirmed slot via `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and `pqc_update_self_test_and_confirm()`.
 
 ---
@@ -73,19 +76,55 @@ Bootloader auto-burn hooks (`esp_secure_boot_v2_permanently_enable` and `esp_fla
 
 ---
 
-## 4. eFuse Block Map and Key Custody
+## 4. eFuse Block Map, Activation Set, and Key Custody
+
+### Key blocks
 
 | eFuse / Key | Purpose & Protection | Rotatable? | Loss Consequence |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `BLOCK_KEY0` (`secure_boot_signing_key.pem`) | `SECURE_BOOT_DIGEST0` (wr/purpose protected, readable; slots 1 & 2 revoked) | **No** | Permanently freezes the device to its currently installed firmware. Existing SSH keys and `keygen` continue working. |
 | `BLOCK_KEY1` + `BLOCK_KEY2` (`flash_encryption_key.bin`) | `XTS_AES_256_KEY_1` + `XTS_AES_256_KEY_2` (rd/wr/purpose protected) | **No** | Routine CCID OTA (`pqcard update`) still works; offline UART0 pre-encrypted recovery (`pqcard export --encrypt`) is no longer possible. |
 | `BLOCK_KEY3` (on-chip random) | `HMAC_UP` (`OPENPGP_HMAC_KEY_ID=3`, rd/wr/purpose protected, never exported) | **No** | Chip-bound; destroying the chip destroys on-card keys. |
 | `part0` FID `0x1028` (`update_signing_key.pem`) | ML-DSA-87 CCID OTA manifest public key | **Yes** (`pqcard update-key rotate`, requires PW3 + old key) | Prevents authorizing CCID OTA updates (`pqcard update`). |
 | `BLOCK_KEY4`, `BLOCK_KEY5` | Unused | — | Reserved. |
 
+### Atomic activation eFuses
+
+After flashing the signed and pre-encrypted firmware artifacts, `pqcard lockdown --confirm` burns all activation fuses in a single `espefuse` batch:
+
+- `DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`
+- `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`
+- `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`
+- `ENABLE_SECURITY_DOWNLOAD=1`
+- `SPI_BOOT_CRYPT_CNT=7`
+- `SECURE_BOOT_EN=1`
+- `WR_DIS_RD_DIS=1` (`write-protect-efuse RD_DIS`)
+
+`DIS_DOWNLOAD_MODE` is intentionally **not** burned.
+
 ---
 
-## 5. Explicit Non-Claims and Residual Risks
+## 5. `DIS_DOWNLOAD_MODE` Policy and Board Replacement
+
+`ENABLE_SECURITY_DOWNLOAD=1` (Secure Download Mode) disables the ROM flasher stub, `espefuse`, SRAM/register reads and writes, and arbitrary code execution in ROM download mode, while still permitting `esptool --no-stub write-flash` over UART0. By contrast, `DIS_DOWNLOAD_MODE=1` permanently disables ROM download mode altogether — removing last-resort UART0 recovery on boards that expose UART0.
+
+| Target | Policy | Rationale |
+| --- | --- | --- |
+| **Default `pqcard lockdown`** | **Do NOT burn `DIS_DOWNLOAD_MODE`** | `ENABLE_SECURITY_DOWNLOAD=1` + `SECURE_BOOT_EN=1` + `SPI_BOOT_CRYPT_CNT=7` + JTAG disable is the standard lockdown baseline. |
+| **LOLIN S2 Mini** | **Unburned by default** | `SECURE_BOOT_EN=1` already permanently disables the ESP32-S2 ROM USB-OTG download stack, and the S2 Mini does not route UART0 (`GPIO43`/`GPIO44`) to its castellated pads. Even with microsoldering, an attacker still needs both the owner's RSA-3072 key and XTS-AES-256 key to flash bootable code. |
+| **Boards with exposed UART0** | **Unburned for recovery/dev/CI; optional manual opt-in for deployed units** | Preserves `esptool --no-stub` UART0 recovery (`pqcard export --encrypt`) if both OTA slots ever become unbootable. |
+
+### Brick risk and replacement procedure
+
+If the bootloader or both `ota_0`/`ota_1` slots ever become unbootable on a LOLIN S2 Mini after lockdown (or on any board with `DIS_DOWNLOAD_MODE=1`), the board cannot be reflashed and its chip-bound `BLOCK_KEY3` (`HMAC_UP`) keys are permanently lost:
+
+1. Always maintain a second enrolled PQCARD (or an offline recovery SSH key) in `authorized_keys` / GitHub before relying on a single card.
+2. Revoke the lost or bricked card's SSH public keys from all hosts and forges.
+3. Generate a fresh per-device key bundle (`pqcard keys init`) for the replacement board's MAC, back it up as `.tar.age`, onboard it via [ONBOARDING.md](ONBOARDING.md), and enroll the new SSH public keys.
+
+---
+
+## 6. Explicit Non-Claims and Residual Risks
 
 - **No anti-rollback (`CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK` disabled):** An attacker with an update path can re-flash an older firmware version signed by the same `secure_boot_signing_key.pem`.
 - **No flash replay protection:** Direct physical SPI flash access can snapshot and replay older encrypted `part0` sectors (e.g. resetting PIN retry counters).
@@ -96,10 +135,8 @@ Bootloader auto-burn hooks (`esp_secure_boot_v2_permanently_enable` and `esp_fla
 
 ---
 
-## 6. Cross-References
+## 7. Cross-References
 
-- [ONBOARDING.md](ONBOARDING.md) — end-to-end key bundle setup, flashing, CCID OTA, and unified lockdown runbook
-- [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, APDU wire format, and OTA state machine
-- [SECURITY-PLAN.md](SECURITY-PLAN.md) — security roadmap and `DIS_DOWNLOAD_MODE` evaluation (§12)
-- [FE-VALIDATION.md](FE-VALIDATION.md) — unified Flash Encryption + Secure Boot v2 QEMU and physical LOLIN S2 Mini validation results
-- [OTA-VALIDATION.md](OTA-VALIDATION.md), [EFUSE-VALIDATION.md](EFUSE-VALIDATION.md), [SB-VALIDATION.md](SB-VALIDATION.md) — earlier milestone validation records
+- [ONBOARDING.md](ONBOARDING.md) — end-to-end key bundle setup, flashing, CCID OTA, and hardware lockdown runbook
+- [PROTOCOL.md](PROTOCOL.md) — card key records, wire formats, signing APDUs (`0x70`–`0x73`), and SSH agent protocol
+- [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, `INS_PQC_UPDATE` (`0x74`) wire format, and OTA state machine

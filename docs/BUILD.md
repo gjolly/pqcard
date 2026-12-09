@@ -43,7 +43,7 @@ Build outputs are written to `pico-openpgp/build/` (or `$BUILD_DIR`):
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `OPENPGP_HMAC_KEY_ID` | *(unset)* | Unset uses zero eFuse key slots (software storage fallback). Set to a burned `HMAC_UP` eFuse block index (e.g. `0`) for hardware-backed storage root; use the same index on future builds for that board. |
-| `PQCARD_LOCKDOWN` | `0` | Set to `1` to build the lockdown flavor: defaults `OPENPGP_HMAC_KEY_ID=3`, applies `firmware/sdkconfig.lockdown` (`CONFIG_SECURE_BOOT=y`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n`, `CONFIG_SECURE_BOOT_ALLOW_ROM_BASIC=n`), and disables bootloader eFuse auto-burn (`pqcard_sb_guard`) so all eFuse writes remain host-controlled via `pqcard lockdown`. Outputs remain unsigned by default (BYOK). |
+| `PQCARD_LOCKDOWN` | `0` | Set to `1` to build the lockdown flavor: defaults `OPENPGP_HMAC_KEY_ID=3`, applies `firmware/sdkconfig.lockdown` (RSA-3072 Secure Boot v2 + Release XTS-AES-256 Flash Encryption, encrypted `part0`, unsigned/unencrypted BYOK outputs), and disables bootloader eFuse auto-burn (`pqcard_sb_guard`) so all eFuse writes remain host-controlled via `pqcard lockdown`. |
 | `PQCARD_SIGNING_KEY` | *(unset)* | Optional path to an owner RSA-3072 Secure Boot v2 private key PEM. When set, `firmware/build.sh` signs and verifies `bootloader/bootloader-signed.bin` and `pico_openpgp-signed.bin` alongside the unsigned binaries (never burning eFuses). |
 | `BUILD_DIR` | `pico-openpgp/build` | Custom build directory (relative paths are resolved against the caller's working directory). |
 | `PQCARD_APP_VERSION` | *(IDF default)* | Override `esp_app_desc_t.version` (e.g. `0.4.0`). |
@@ -67,7 +67,7 @@ esptool --chip esp32s2 --port /dev/ttyACM0 \
   --before no_reset --after no_reset read-flash 0 ALL ~/s2-mini-backup.bin
 ```
 
-To sign and flash your local build with your per-device key bundle (recommended), use `pqcard export`:
+To sign and flash your local build with your per-device key bundle (recommended), use `pqcard export` (add `--encrypt` for XTS-AES-256 pre-encrypted UART0 recovery on a locked-down board):
 
 ```sh
 pqcard export --keys pqcard-keys-<SERIAL>.tar.age --build-dir pico-openpgp/build --out out-signed
@@ -113,8 +113,9 @@ If you prefer an interactive shell, use `nix develop` and run `./tools/check.sh 
 Run the full emulated ESP32-S2 + Linux KVM USB/IP CCID & OTA test matrix:
 
 ```sh
-nix run .#qemu-ci           # full suite (boot, rom-usb, normal, flash, ota)
+nix run .#qemu-ci           # full suite (boot, rom-usb, normal, flash, ota, efuse, fe)
 nix run .#qemu-ci -- ota    # CCID A/B OTA + power-loss + rollback matrix only
+nix run .#qemu-ci -- fe     # hardware lockdown (FE + SBv2) + OTA + ciphertext matrix only
 ```
 
 See [QEMU-CI.md](QEMU-CI.md) for details.
@@ -136,7 +137,7 @@ nix develop .#codeql --command python3 tools/codeql_check.py
 Pushing a `v*` tag (for example `v0.4.0`) triggers `.github/workflows/release.yml`, which first runs all CI checks (`.github/workflows/checks.yml` and `.github/workflows/codeql.yml`) and only proceeds if every check passes. Once CI passes, it builds both unsigned BYOK ESP32-S2 A/B OTA flavors with `PQCARD_APP_VERSION=${tag#v}`:
 
 - **soft** (`OPENPGP_HMAC_KEY_ID` unset) -> `pqcard-firmware-<tag>.zip`
-- **lockdown** (`PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`) -> `pqcard-firmware-lockdown-<tag>.zip`
+- **lockdown** (`PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`, Secure Boot v2 + Release XTS-AES-256 Flash Encryption) -> `pqcard-firmware-lockdown-<tag>.zip`
 
 It packages both archives and `SHA256SUMS` via `tools/package_firmware.py`, smoke-tests the onboarding flow (`sha256sum`, `unzip`, `pqcard export`, `espsecure verify-signature --version 2`, and `esptool merge-bin @flash_args`), and creates or updates the GitHub Release. You can also trigger `.github/workflows/release.yml` manually via `workflow_dispatch` for a build-and-smoke-test dry run without publishing a release, or package a local build directly:
 

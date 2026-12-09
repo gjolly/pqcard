@@ -8,7 +8,7 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
 4. Changing default PINs, provisioning the on-device ML-DSA-87 update key, and creating SSH keys.
 5. Applying future firmware updates over USB CCID (A/B OTA) — with no ROM download mode or UART required.
 
-> **Note on eFuses:** Following sections 1–6 burns **zero eFuses**. Your device remains recoverable over USB ROM download mode until you explicitly opt into Phase 1 HMAC eFuse lockdown (`pqcard lockdown --plan/--confirm`, see [EFUSE-VALIDATION.md](EFUSE-VALIDATION.md)) or Phase 2 hardware Secure Boot (see [SECURITY-PLAN.md](SECURITY-PLAN.md)). Phase 1 binds `part0` storage to a read-protected `HMAC_UP` eFuse (`BLOCK_KEY3`) so a flash dump alone cannot be brute-forced offline, but **Phase 1 is NOT protection against attacker-controlled firmware / code execution** until Secure Boot is enabled. Also note that `HMAC_UP` is generated on-chip and never backed up; losing the chip destroys on-card keys, and losing your `.tar.age` `KeyBundle` prevents signing future updates.
+> **Note on eFuses:** Following sections 1–6 burns **zero eFuses**. Your device remains recoverable over USB ROM download mode until you explicitly opt into hardware lockdown (`pqcard lockdown --plan/--confirm`, [Section 7](#7-hardware-lockdown-hmac--secure-boot-v2--flash-encryption-irreversible)). Hardware lockdown binds storage to a read-protected on-chip `HMAC_UP` eFuse (`BLOCK_KEY3`), enables RSA-3072 Secure Boot v2, and enables Release XTS-AES-256 Flash Encryption. See [SECURITY-ARCH.md](SECURITY-ARCH.md) for the full threat model and key-loss consequences.
 
 ## Contents
 
@@ -30,9 +30,8 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
   - [5.2 Sign and upload over CCID](#52-sign-and-upload-over-ccid)
   - [5.3 Confirm status and key persistence](#53-confirm-status-and-key-persistence)
 - [6. Rotating the ML-DSA-87 Update Key](#6-rotating-the-ml-dsa-87-update-key)
-- [7. Phase 1 HMAC eFuse Lockdown (Optional)](#7-phase-1-hmac-efuse-lockdown-optional)
-- [8. Phase 2 Secure Boot v2 Lockdown (Irreversible)](#8-phase-2-secure-boot-v2-lockdown-irreversible)
-- [9. Recovery and Troubleshooting](#9-recovery-and-troubleshooting)
+- [7. Hardware Lockdown: HMAC + Secure Boot v2 + Flash Encryption (Irreversible)](#7-hardware-lockdown-hmac--secure-boot-v2--flash-encryption-irreversible)
+- [8. Recovery and Troubleshooting](#8-recovery-and-troubleshooting)
 
 ---
 
@@ -49,7 +48,7 @@ Each PQCARD device gets its own offline key bundle containing:
 
 - `secure_boot_signing_key.pem` — RSA-3072 key used to sign the bootloader and app (ESP32-S2 Secure Boot v2 format).
 - `update_signing_key.pem` / `update_signing_key.pub.bin` — dedicated ML-DSA-87 key used to authorize CCID OTA manifests.
-- `flash_encryption_key.bin` — 64-byte per-device key (reserved for future Flash Encryption).
+- `flash_encryption_key.bin` — 64-byte per-device XTS-AES-256 Flash Encryption key (burned during hardware lockdown and used for offline UART0 recovery via `pqcard export --encrypt`).
 - `device.json` — chip, device serial/MAC, and SHA-256 public-key fingerprints.
 
 ### 1.1 Find your board's serial or MAC
@@ -130,10 +129,13 @@ Unzip the release into a working directory:
 unzip -d pqcard-fw "pqcard-firmware-${VERSION}.zip"
 ```
 
-Each GitHub Release publishes two top-level assets built from the pinned ESP-IDF 5.5 toolchain with the default software-fallback storage mode (`OPENPGP_HMAC_KEY_ID` unset) and `esp_app_desc_t.version` set to the tag without the leading `v` (for example `v0.4.0` → `0.4.0`):
+Each GitHub Release publishes unsigned BYOK ESP32-S2 A/B OTA archives built from the pinned ESP-IDF 5.5 toolchain with `esp_app_desc_t.version` set to the tag without the leading `v` (for example `v0.1.0` → `0.1.0`):
 
-- `SHA256SUMS` — SHA-256 checksum covering `pqcard-firmware-<VERSION>.zip`.
-- `pqcard-firmware-<VERSION>.zip` — unsigned ESP32-S2 A/B OTA build outputs at the archive root:
+- `SHA256SUMS` — SHA-256 checksums covering both firmware archives.
+- `pqcard-firmware-<VERSION>.zip` — default **soft** flavor (zero eFuses burned, software storage fallback) for sections 2–6.
+- `pqcard-firmware-lockdown-<VERSION>.zip` — **lockdown** flavor (`HMAC_UP` + Secure Boot v2 + Release Flash Encryption) for [Section 7](#7-hardware-lockdown-hmac--secure-boot-v2--flash-encryption-irreversible).
+
+Each archive contains the ESP32-S2 A/B OTA build outputs at its root:
   - `bootloader/bootloader.bin` (flash offset `0x1000`)
   - `partition_table/partition-table.bin` (flash offset `0x10000`)
   - `ota_data_initial.bin` (flash offset `0x18000`)
@@ -324,14 +326,14 @@ The rotation statement is signed by the old ML-DSA-87 key; once committed, updat
 
 ---
 
-## 7. Unified Lockdown: HMAC + Secure Boot v2 + Release Flash Encryption (Irreversible)
+## 7. Hardware Lockdown: HMAC + Secure Boot v2 + Flash Encryption (Irreversible)
 
 > **BYOK all-or-nothing lockdown:** PQCARD never ships vendor-signed or pre-encrypted firmware. A single `pqcard lockdown --plan/--confirm` run enables all three hardware security layers together in one ROM download session:
 > 1. **HMAC eFuse storage root** (`BLOCK_KEY3` `HMAC_UP`, `OPENPGP_HMAC_KEY_ID=3`, fresh random 32-byte key never stored off-chip).
 > 2. **RSA-3072 Secure Boot v2** (`BLOCK_KEY0` `SECURE_BOOT_DIGEST0`, slots 1 & 2 revoked, `SECURE_BOOT_EN=1`, `ENABLE_SECURITY_DOWNLOAD=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `WR_DIS_RD_DIS=1`).
 > 3. **Release XTS-AES-256 Flash Encryption** (`BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2` from your bundle's `flash_encryption_key.bin`, `SPI_BOOT_CRYPT_CNT=7`, `part0` marked `encrypted`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`, `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`).
 >
-> `pqcard lockdown` supports both **virgin boards** and **already-Phase-1-locked boards** (`BLOCK_KEY1`–`BLOCK_KEY3` already locked, `BLOCK_KEY0` virgin, `SPI_BOOT_CRYPT_CNT=0`, `SECURE_BOOT_EN=0`). `DIS_DOWNLOAD_MODE` is **not** burned, so UART0 Secure Download Mode recovery remains available if UART0 (`GPIO43`/`GPIO44`) is wired.
+> `DIS_DOWNLOAD_MODE` is **not** burned, so UART0 Secure Download Mode recovery remains available if UART0 (`GPIO43`/`GPIO44`) is wired.
 
 ### 7.1 Pre-lockdown checklist (complete BEFORE `--confirm`)
 
@@ -339,8 +341,8 @@ Do **not** run `pqcard lockdown --confirm` until every item below is verified:
 
 - [ ] Dual-signature CCID A/B OTA (`pqcard update`) has been verified on this board ([Section 5](#5-updating-firmware-over-usb-ccid-ab-ota)).
 - [ ] Your encrypted key bundle (`pqcard-keys-<SERIAL>.tar.age`) is backed up in two separate locations and restore (`pqcard keys unpack`) has been rehearsed.
-- [ ] Emulated unified lockdown rehearsal passes (`nix run .#qemu-ci -- fe`; see [FE-VALIDATION.md](FE-VALIDATION.md)).
-- [ ] You have backed up or are ready to re-enroll any existing SSH keys (`part0` is erased even on already-Phase-1-locked boards so no plaintext sectors remain under Flash Encryption).
+- [ ] You have a second enrolled PQCARD or offline recovery SSH key in `authorized_keys` / GitHub in case the board is ever lost or damaged.
+- [ ] You have backed up or are ready to re-enroll any existing SSH keys (`part0` is erased during lockdown so no plaintext sectors remain under Flash Encryption).
 - [ ] You accept that **USB ROM download is permanently disabled** on ESP32-S2 once `SECURE_BOOT_EN=1` is burned. On a LOLIN S2 Mini (which does not expose UART0 `GPIO43`/`GPIO44`), dual-signature CCID A/B OTA (`pqcard update`) is the **only** remaining firmware update path.
 
 ### 7.2 Download and verify the `lockdown` release archive
@@ -366,9 +368,9 @@ pqcard lockdown \
   --plan
 ```
 
-Confirm the printed `Device MAC`, `Board state` (`virgin` or `Phase-1-locked`), `CRYPT_CNT: 0 -> 7`, `SECURE_BOOT: disabled -> enabled`, and `DIS_DOWNLOAD_MODE is NOT burned`.
+Confirm the printed `Device MAC`, `CRYPT_CNT: 0 -> 7`, `SECURE_BOOT: disabled -> enabled`, and `DIS_DOWNLOAD_MODE is NOT burned`.
 
-### 7.4 Execute unified lockdown (`--confirm`, **IRREVERSIBLE**)
+### 7.4 Execute hardware lockdown (`--confirm`, **IRREVERSIBLE**)
 
 With the board still in ROM download mode (if `espefuse` reset `/dev/ttyACM0` after `--plan`, wait 1–2 s for it to re-enumerate):
 
@@ -384,7 +386,7 @@ pqcard lockdown \
 Type `LOCKDOWN <mac>` when prompted. `pqcard lockdown` will:
 
 1. **Before burning any eFuses:** RSA-3072 sign and verify `bootloader.bin` and `pico_openpgp.bin`, check the 4 KB signature size budgets, and XTS-AES-256 pre-encrypt all four flash artifacts (`0x1000`, `0x10000`, `0x18000`, `0x20000`) with `flash_encryption_key.bin` (with round-trip verification).
-2. Burn any unprovisioned Phase 1 keys (`BLOCK_KEY3` `HMAC_UP`, `BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2`, all rd/wr/purpose protected).
+2. Burn any unprovisioned symmetric keys (`BLOCK_KEY3` `HMAC_UP`, `BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2`, all rd/wr/purpose protected).
 3. Burn `BLOCK_KEY0` (`SECURE_BOOT_DIGEST0`, write/purpose protected, readable) and revoke unused digest slots 1 & 2 (`SECURE_BOOT_KEY_REVOKE1=1`, `SECURE_BOOT_KEY_REVOKE2=1`), then verify the key blocks via `espefuse summary`.
 4. Erase `part0` (`0x200000`, 1 MiB) and flash the four signed + pre-encrypted artifacts with `esptool write-flash --after no-reset`.
 5. Burn all security activation eFuses in one atomic `espefuse` batch (`DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`, `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `ENABLE_SECURITY_DOWNLOAD=1`, `SPI_BOOT_CRYPT_CNT=7`, `SECURE_BOOT_EN=1`, `write-protect-efuse RD_DIS`).
@@ -460,9 +462,6 @@ Unplugging USB during `pqcard update` is safe: `otadata` is only updated after t
 
 ### Further reading
 
-- [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, APDU wire format, and protocol reference
-- [OTA-VALIDATION.md](OTA-VALIDATION.md) — QEMU and physical LOLIN S2 Mini validation results
-- [EFUSE-VALIDATION.md](EFUSE-VALIDATION.md) — HMAC eFuse block map, QEMU validation matrix, and physical hardware checklist
-- [SB-VALIDATION.md](SB-VALIDATION.md) — Secure Boot v2 QEMU validation matrix, observed error codes, and physical checklist
-- [FE-VALIDATION.md](FE-VALIDATION.md) — Unified Flash Encryption + Secure Boot v2 QEMU validation matrix, raw flash ciphertext verification, and physical S2 Mini checklist
-- [SECURITY-PLAN.md](SECURITY-PLAN.md) — roadmap for eFuse HMAC, Secure Boot v2, `DIS_DOWNLOAD_MODE` evaluation, and Flash Encryption
+- [SECURITY-ARCH.md](SECURITY-ARCH.md) — security architecture, threat model, `DIS_DOWNLOAD_MODE` policy, and board replacement procedure
+- [CCID-OTA-PROTOCOL.md](CCID-OTA-PROTOCOL.md) — partition layout, `INS_PQC_UPDATE` (`0x74`) wire format, and OTA state machine
+- [PROTOCOL.md](PROTOCOL.md) — card key records, signing APDUs (`0x70`–`0x73`), and SSH agent protocol

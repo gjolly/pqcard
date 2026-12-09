@@ -50,7 +50,7 @@ pipx install "git+https://github.com/gjolly/pqcard.git@main#subdirectory=host"
 pipx install esptool
 ```
 
-`esptool` also installs `espsecure`. Replace `@main` with a release tag once version tags are published. Open a new terminal, or update `PATH` in your current shell:
+`esptool` also installs `espsecure`. You can replace `@main` with a specific release tag (for example `@v0.1.0`). Open a new terminal, or update `PATH` in your current shell:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"

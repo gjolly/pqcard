@@ -85,13 +85,13 @@ Replace `1` with any free slot, or omit `--slot` to use the first free one.
 | `pqcard pubkey --slot N` | print the SSH public key |
 | `pqcard delete --slot N [--yes]` | erase a single SSH key slot |
 | `pqcard reset [--yes]` (or `pqcard delete --all [--yes]`) | PW3-authenticated soft reset: delete all occupied SSH key slots (`0..7`), preserving PINs, retry counters, and the ML-DSA-87 update key (`0x1028`) |
-| `pqcard lockdown --keys <bundle> --port <tty> --plan\|--confirm` | inspect or execute Phase 1 eFuse provisioning (`BLOCK_KEY3` `HMAC_UP` + reserved `BLOCK_KEY1/2` FE key, `CRYPT_CNT=0`, `part0` wipe, lockdown flash) |
+| `pqcard lockdown --keys <bundle> --port <tty> --build-dir <dir> --plan\|--confirm` | inspect or execute irreversible hardware lockdown (`HMAC_UP` + RSA-3072 Secure Boot v2 + Release XTS-AES-256 Flash Encryption) |
 | `pqcard pin change [--pin pw1\|pw3]` | change the admin (PW3) or signing (PW1) PIN |
 | `pqcard env` | print the `SSH_AUTH_SOCK` export line |
 | `pqcard agent [--reader NAME] [--pin-timeout SECONDS]` | run the agent in the foreground |
 | `pqcard sign --slot N --message FILE --output FILE` | debug/direct file signing |
-| `pqcard keys {init,pack,unpack}` | manage per-device Secure Boot & OTA signing key bundles |
-| `pqcard export --keys ... --build-dir ... --out ...` | sign and export standard `esptool` artifacts offline |
+| `pqcard keys {init,pack,unpack}` | manage per-device Secure Boot, Flash Encryption & OTA signing key bundles |
+| `pqcard export --keys ... --build-dir ... --out ... [--encrypt]` | sign (and optionally XTS-AES-256 pre-encrypt) standard `esptool` artifacts offline |
 | `pqcard update-key {status,provision,rotate}` | inspect, provision, or rotate the ML-DSA-87 OTA key |
 | `pqcard update --keys ... <pico_openpgp.bin>` | dual-signed CCID A/B firmware update |
 
@@ -226,8 +226,6 @@ The OpenSSH shipped by Ubuntu 24.04 and Debian 12 is older than 10.6, so it cann
 
 - <https://github.com/jemilsson/openssh-mldsa87-p384>
 
-The local development workspace keeps a patched build, a standalone `sshd` harness, and host keys in the sibling directory `../ssh-upstream/` (not committed to this repository).
-
 With a patched client:
 
 ```sh
@@ -245,6 +243,6 @@ ssh-keygen -Y verify -f allowed_signers -I user@host -n file \
   -s message.txt.sig < message.txt
 ```
 
-Certificate variants and the final end-to-end `ssh-keygen -Y` validation are tracked in [#3](https://github.com/gjolly/pqcard/issues/3).
+Certificate variants (`-cert`) are not yet supported.
 
 `ecdsa-sha2-nistp521` uses the stock SSH codepath and works with stock OpenSSH and GitHub. Remember that it is classical-only and exists to bridge the transition; prefer a composite key when your servers support one.

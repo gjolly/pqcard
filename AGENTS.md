@@ -8,9 +8,25 @@ PQCARD is an ESP32-S2 USB CCID smart card for SSH keys. It supports composite
 ML-DSA signatures (`ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`) and a transitional
 standalone `ecdsa-sha2-nistp521` key for stock OpenSSH/GitHub compatibility.
 
-The firmware lives in `pqc_sign.c` / `pqc_sign.h` and is copied into
-`pico-openpgp/src/openpgp/` by `firmware/prepare.sh`. The host tools are in
-`host/src/pqcard/`.
+The firmware lives in `pqc_sign.{c,h}` and `pqc_update.{c,h}` (copied into
+`pico-openpgp/src/openpgp/` by `firmware/prepare.sh`) plus the bootloader
+eFuse auto-burn guard in `firmware/bootloader_components/pqcard_sb_guard/`.
+The host tools are in `host/src/pqcard/`.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `pqc_sign.c` / `pqc_sign.h` | SSH composite key slots and signing APDUs (`0x70`–`0x73`) |
+| `pqc_update.c` / `pqc_update.h` | CCID A/B dual-signature OTA protocol (`0x74`) and rollback self-test |
+| `firmware/` | Pinned ESP-IDF / Pico OpenPGP build scripts, patches, lockdown config, bootloader guard, and CBMC harness |
+| `host/src/pqcard/` | Management CLI (`pqcard`), SSH agent (`pqcard-agent`), keys, export, lockdown, and OTA client |
+| `host/tests/` | Host-side unit and stock-OpenSSH socket integration tests |
+| `host/pyproject.toml` | Python package and entry points |
+| `host/package.nix` / `flake.nix` | Nix package, dev shell, checks, QEMU CI, and flake outputs |
+| `nix/module.nix` | NixOS module for the `pqcard-agent` systemd user service |
+| `tools/` | Check runner, static-analysis driver, CodeQL scripts, firmware packager, and QEMU test scripts |
+| `docs/` | User guides, protocol & security references, and developer verification docs |
 
 ## Local checks (run before handing off)
 
@@ -21,9 +37,10 @@ nix run .#check
 ```
 
 It runs the Python suite (Ruff, mypy, unit and stock-OpenSSH socket tests), C
-formatting, the CBMC APDU-arithmetic proof, clean software-storage and
-eFuse-backed firmware builds, GCC strict warnings, GCC `-fanalyzer`, and
-Espressif clang-tidy. Any failed check exits nonzero.
+formatting, the CBMC APDU-arithmetic proof, clean `soft`, `efuse`, and
+`lockdown` firmware builds, GCC strict warnings, GCC `-fanalyzer`, and
+Espressif clang-tidy. Any failed check exits nonzero. For emulated hardware
+tests (ESP32-S2 QEMU + KVM USB/IP), run `nix run .#qemu-ci`.
 
 Targeted reruns:
 
@@ -101,7 +118,7 @@ Ask the user only when a physical action is required:
 
 1. Run `pqcard status`; confirm the card answers the PQC vendor commands.
 2. Run `pqcard list`; reuse an existing free slot, or ask before deleting one.
-3. Run `pqcard keygen ...` and `pqcard get ...`; ask the user for the Admin PIN
+3. Run `pqcard keygen ...` and `pqcard pubkey ...`; ask the user for the Admin PIN
    when prompted.
 4. Run `ssh-keygen -lf` on the public key.
 5. Start `pqcard-agent`, then run `ssh-add -l` and `ssh-add -L`.

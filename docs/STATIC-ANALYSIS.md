@@ -25,24 +25,11 @@ pinned development environment.
 | C extraction | CodeQL | separate command and GitHub workflow |
 | Release gate | GitHub Actions | `.github/workflows/checks.yml`, `.github/workflows/codeql.yml` |
 
-Firmware analysis uses two clean build directories:
+Firmware analysis builds clean configurations (`soft` with `OPENPGP_HMAC_KEY_ID=` unset, `efuse` with `OPENPGP_HMAC_KEY_ID=0`, and `lockdown` with `PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`) via `firmware/build.sh`; no flashing is performed. The driver reads the real `compile_commands.json`, maps staged copies back to checked-in sources, and requires the expected first-party files to be present:
 
-- `pico-openpgp/build-check-soft`: software-storage configuration
-  (`OPENPGP_HMAC_KEY_ID=`).
-- `pico-openpgp/build-check-efuse`: eFuse-backed configuration
-  (`OPENPGP_HMAC_KEY_ID=0`).
-
-Both are built by `firmware/build.sh`; no flashing is performed. The driver
-reads the real `compile_commands.json`, maps staged copies back to checked-in
-sources, and requires the expected first-party files to be present:
-
-- `pqc_sign.c`
+- `pqc_sign.c`, `pqc_update.c`
 - `openpgp.c`, `files.c`, `key_container.c` from `firmware/pico-openpgp.patch`
 - `otp_esp32.c` from `firmware/sdk-efuse.patch`
-
-`composite_sign.c` is analyzed automatically if a future revision adds it. It
-is not present in the current tree, so the gate records that fact and still
-requires `pqc_sign.c`.
 
 ## Baseline policy
 
@@ -94,5 +81,3 @@ security-extended queries and uploads SARIF from `codeql-python` and
   from the flake.
 - Firmware analysis depends on the ESP-IDF v5.5 toolchain downloaded by
   `firmware/build.sh`. On a cold CI cache this download dominates runtime.
-- `composite_sign.c` is absent from this revision, so only the existing
-  composite path in `pqc_sign.c` is analyzed.

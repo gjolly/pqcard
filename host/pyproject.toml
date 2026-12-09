@@ -7,6 +7,7 @@ name = "pqcard"
 version = "0.3.0"
 description = "OpenSSH agent and host tools for the PQCARD composite ML-DSA smart card"
 readme = "README.md"
+license = { text = "AGPL-3.0-only" }
 requires-python = ">=3.10"
 dependencies = ["pyscard>=2.0"]
 

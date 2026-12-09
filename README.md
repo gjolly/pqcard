@@ -84,3 +84,7 @@ Bug reports and security disclosures are welcome and may be reviewed or addresse
 - **No physical tamper or side-channel hardening.** Unlike a certified smartcard secure element, an ESP32-S2 does not provide active tamper meshes or hardware countermeasures against physical side-channel or fault-injection attacks.
 - **Flash encryption provides confidentiality at rest, not rollback/replay protection.** After hardware lockdown (`pqcard lockdown --confirm`), Release XTS-AES-256 Flash Encryption (`SPI_BOOT_CRYPT_CNT=7`) encrypts the bootloader, partition table, OTA app slots, and `part0` (including metadata, PIN verifiers, and retry counters) at rest. However, XTS-AES does not prevent an attacker with direct physical SPI flash access from replaying an older `part0` snapshot (for example, to reset PIN retry counters).
 - **No-UART recovery caveat on LOLIN S2 Mini.** Once `SECURE_BOOT_EN=1` is burned, ESP32-S2 USB ROM download is permanently disabled. `DIS_DOWNLOAD_MODE` is not burned, so UART0 Secure Download Mode (`pqcard export --encrypt` + `esptool --no-stub`) remains available on boards that expose UART0 (`GPIO43`/`GPIO44`), but on a LOLIN S2 Mini without exposed UART0 pads, CCID `pqcard update` is the only remaining update path.
+
+## License
+
+PQCARD is licensed under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for the full license text.

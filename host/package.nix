@@ -51,6 +51,7 @@ python3.pkgs.buildPythonApplication {
 
   meta = {
     description = "OpenSSH agent and host tools for the PQCARD composite ML-DSA smart card";
+    license = lib.licenses.agpl3Only;
     mainProgram = "pqcard-agent";
     platforms = lib.platforms.linux;
   };

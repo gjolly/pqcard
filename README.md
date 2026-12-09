@@ -61,7 +61,8 @@ Bug reports and security disclosures are welcome and may be reviewed or addresse
 
 | Document | What it covers |
 | --- | --- |
-| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Card architecture, key records, OpenSSH wire formats, signing APDUs (`0x70`–`0x73`), and SSH agent protocol |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end architecture and runtime dependency stack (ESP-IDF, FreeRTOS, TinyUSB, `pico-keys-sdk`, `pico-openpgp`, `mldsa-native`, `mbedTLS`, and host stack) |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Card key records, OpenSSH wire formats, signing APDUs (`0x70`–`0x73`), and SSH agent protocol |
 | [docs/CCID-OTA-PROTOCOL.md](docs/CCID-OTA-PROTOCOL.md) | 4 MB flash partition layout, `INS_PQC_UPDATE` (`0x74`) wire format, dual-signature verification, and rollback |
 | [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) | Security architecture, threat model, eFuse map, `DIS_DOWNLOAD_MODE` policy, and residual risks |
 | [docs/STATIC-ANALYSIS.md](docs/STATIC-ANALYSIS.md) | Local and CI checks, CBMC, CodeQL, baseline and suppression policy |

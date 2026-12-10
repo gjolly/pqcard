@@ -56,7 +56,36 @@ pipx install esptool
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### 4. Check OpenSSL 3.5+ (for ML-DSA-87)
+### 4. Register PQCARD with libccid if needed
+
+Older libccid packages may be missing the entry for PQCARD's USB ID
+`2e8a:10ff`. Preview the registration as your normal user. You can do this
+before plugging in or flashing your card.
+
+```sh
+pqcard setup-ccid --diff
+```
+
+If the preview shows changes, apply them with administrator privileges. The
+absolute path lets `sudo` find the `pipx` installation of `pqcard`.
+
+```sh
+sudo "$(command -v pqcard)" setup-ccid
+```
+
+The command saves a copy of the original `/etc/libccid_Info.plist` as
+`/etc/libccid_Info.plist.bak.<suffix>` before atomically replacing the file
+with the validated update. Keep the backup at the path printed by the command.
+
+After a successful update, reload the driver configuration.
+
+```sh
+sudo systemctl restart pcscd
+```
+
+With a flashed card connected, run `pqcard status` to verify that PC/SC can find it.
+
+### 5. Check OpenSSL 3.5+ (for ML-DSA-87)
 
 `pqcard keys` and `pqcard update` require OpenSSL 3.5 or newer with FIPS 204 `ML-DSA-87` support. Check your installed version:
 

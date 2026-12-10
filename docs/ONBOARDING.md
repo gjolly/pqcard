@@ -21,7 +21,6 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
   - [2.1 Download and verify the release archive](#21-download-and-verify-the-release-archive)
   - [2.2 Sign and export `esptool` artifacts](#22-sign-and-export-esptool-artifacts)
 - [3. Initial Flash Over USB ROM Download Mode](#3-initial-flash-over-usb-rom-download-mode)
-  - [Register the card with libccid on Ubuntu or Debian](#register-the-card-with-libccid-on-ubuntu-or-debian)
 - [4. Set PINs, Provision the Update Key, and Create SSH Keys](#4-set-pins-provision-the-update-key-and-create-ssh-keys)
   - [4.1 Change the default PINs](#41-change-the-default-pins)
   - [4.2 Provision the on-device ML-DSA-87 update key](#42-provision-the-on-device-ml-dsa-87-update-key)
@@ -197,36 +196,6 @@ Exported signed esptool artifacts to out-signed
    update_key=unprovisioned
    ```
    If you are upgrading an existing card, confirm your keys survived with `pqcard list`.
-   If PC/SC cannot find the flashed card on Ubuntu or Debian, see the libccid setup below.
-
-### Register the card with libccid on Ubuntu or Debian
-
-If `pqcard status` reports that USB device `2e8a:10ff` is missing from the
-libccid configuration, preview the registration as your normal user.
-
-```sh
-pqcard setup-ccid --diff
-```
-
-If the preview shows changes, apply them with administrator privileges. The
-absolute path lets `sudo` find `pqcard` when you installed it with `pipx`.
-
-```sh
-sudo "$(command -v pqcard)" setup-ccid
-```
-
-The command saves a copy of the original `/etc/libccid_Info.plist` as
-`/etc/libccid_Info.plist.bak.<suffix>` before replacing the config with the
-validated update. Keep the backup at the path printed by the command. Use the
-command directly to apply the update so a failed write leaves the installed
-file intact.
-
-After a successful update, reload the driver configuration and verify the card.
-
-```sh
-sudo systemctl restart pcscd
-pqcard status
-```
 
 ---
 

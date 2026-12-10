@@ -4,7 +4,7 @@ This guide covers installing everything needed on your host machine to flash, si
 
 - `pqcard` and `pqcard-agent` (management CLI and OpenSSH agent)
 - PC/SC smart-card daemon (`pcscd` + `libccid`)
-- `esptool` and `espsecure` (initial USB ROM download flashing and RSA-3072 Secure Boot v2 signing)
+- `esptool`, `espefuse`, and `espsecure` (initial flashing, hardware lockdown, and RSA-3072 Secure Boot v2 signing)
 - `openssl` 3.5+ (FIPS 204 `ML-DSA-87` key generation and CCID OTA manifest signing)
 - `age` (encrypted key-bundle backup and restore)
 - `pinentry` (PIN prompts for `PW1` / `PW3`)
@@ -50,7 +50,7 @@ pipx install "git+https://github.com/gjolly/pqcard.git@main#subdirectory=host"
 pipx install esptool
 ```
 
-`esptool` also installs `espsecure`. You can replace `@main` with a specific release tag (for example `@v0.1.0`). Open a new terminal, or update `PATH` in your current shell:
+`esptool` also installs `espefuse` and `espsecure`. You can replace `@main` with a specific release tag (for example `@v0.1.0`). Open a new terminal, or update `PATH` in your current shell:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -170,6 +170,7 @@ Run the following checks on either Ubuntu/Debian or NixOS:
 pqcard --version
 pqcard-agent --list-readers
 esptool version
+espefuse --help
 espsecure version
 age --version
 openssl version
@@ -182,4 +183,4 @@ openssl list -signature-algorithms | grep -i mldsa87
 
 ## Next steps
 
-Once the host tools are installed, follow [ONBOARDING.md](ONBOARDING.md) to generate your per-device key bundle, sign and flash the latest firmware release, provision the ML-DSA-87 update key, and perform USB CCID OTA updates.
+Once the host tools are installed, follow [ONBOARDING.md](ONBOARDING.md) to install the standard lockdown firmware and provision your device. For a reversible setup without hardware lockdown, follow [Development and Evaluation](DEVELOPMENT.md).

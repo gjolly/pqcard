@@ -2,7 +2,7 @@
 
 This document is the authoritative security architecture reference for PQCARD on ESP32-S2 (LOLIN S2 Mini). It defines the trust boundaries, what each hardware and software layer protects after hardware lockdown (`pqcard lockdown --confirm`), the `DIS_DOWNLOAD_MODE` policy, explicit non-claims, and residual risks.
 
-> **Status:** PQCARD is a developer/research project and has not undergone an independent security audit.
+> **Status:** PQCARD is feature complete and has not undergone an independent security audit.
 
 ---
 
@@ -12,8 +12,8 @@ PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified
 
 | Flavor | Build flags | eFuses | Intended use |
 | --- | --- | --- | --- |
-| **soft** (default) | `OPENPGP_HMAC_KEY_ID=` unset | Zero eFuses burned | Development, evaluation, and zero-eFuse onboarding |
-| **lockdown** | `PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_FLASH_ENC_ENABLED=y` (`AES256`, `RELEASE`) | Hardware lockdown (`pqcard lockdown --confirm`) | Hardened deployment with hardware root of trust and encrypted flash |
+| **lockdown** (standard release) | `PQCARD_LOCKDOWN=1`, `OPENPGP_HMAC_KEY_ID=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_FLASH_ENC_ENABLED=y` (`AES256`, `RELEASE`) | Hardware lockdown (`pqcard lockdown --confirm`) | [Deployment](ONBOARDING.md) with a hardware root of trust and encrypted flash |
+| **soft** | `OPENPGP_HMAC_KEY_ID=` unset | Zero eFuses burned | [Development and evaluation](DEVELOPMENT.md) |
 
 ### Build-time and boot-time safety guards
 

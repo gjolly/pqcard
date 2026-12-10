@@ -1,36 +1,24 @@
 # PQCARD Onboarding and Firmware Update Guide
 
-This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / ESP32-S2):
+PQCARD is feature complete. The **lockdown firmware** is the standard release for deploying a PQCARD device (LOLIN S2 Mini / ESP32-S2).
 
-1. Generating and backing up your per-device signing key bundle.
-2. Downloading, verifying, and signing the latest published firmware release.
-3. Performing the initial flash over USB ROM download mode.
-4. Changing default PINs, provisioning the on-device ML-DSA-87 update key, and creating SSH keys.
-5. Applying future firmware updates over USB CCID (A/B OTA) — with no ROM download mode or UART required.
-
-> **Note on eFuses:** Following sections 1–6 burns **zero eFuses**. Your device remains recoverable over USB ROM download mode until you explicitly opt into hardware lockdown (`pqcard lockdown --plan/--confirm`, [Section 7](#7-hardware-lockdown-hmac--secure-boot-v2--flash-encryption-irreversible)). Hardware lockdown binds storage to a read-protected on-chip `HMAC_UP` eFuse (`BLOCK_KEY3`), enables RSA-3072 Secure Boot v2, and enables Release XTS-AES-256 Flash Encryption. See [SECURITY-ARCH.md](SECURITY-ARCH.md) for the full threat model and key-loss consequences.
+> [!CAUTION]
+> **Hardware lockdown is irreversible.** Confirming lockdown permanently burns eFuses, binds the device to your Secure Boot key, disables USB ROM download, and erases any existing PINs, SSH keys, and provisioned update key from the card. On the LOLIN S2 Mini, USB CCID is the only remaining firmware update path. To try PQCARD while keeping USB ROM reflashing available, follow [Development and Evaluation](DEVELOPMENT.md). That setup uses the `soft` firmware and lacks the hardware HMAC storage root, Secure Boot v2, and flash encryption.
 
 ## Contents
 
 - [Prerequisites](#prerequisites)
 - [1. Generate and Back Up Your Key Bundle](#1-generate-and-back-up-your-key-bundle)
-  - [1.1 Find your board's serial or MAC](#11-find-your-boards-serial-or-mac)
-  - [1.2 Generate the bundle](#12-generate-the-bundle)
-  - [1.3 Encrypt, back up, and rehearse restore](#13-encrypt-back-up-and-rehearse-restore)
-- [2. Download, Verify, and Sign the Latest Firmware](#2-download-verify-and-sign-the-latest-firmware)
-  - [2.1 Download and verify the release archive](#21-download-and-verify-the-release-archive)
-  - [2.2 Sign and export `esptool` artifacts](#22-sign-and-export-esptool-artifacts)
-- [3. Initial Flash Over USB ROM Download Mode](#3-initial-flash-over-usb-rom-download-mode)
+- [2. Download and Verify the Lockdown Firmware](#2-download-and-verify-the-lockdown-firmware)
+- [3. Install the Firmware and Permanently Lock Down the Device](#3-install-the-firmware-and-permanently-lock-down-the-device)
+  - [3.1 Pre-lockdown checklist](#31-pre-lockdown-checklist)
+  - [3.2 Inspect the dry-run plan](#32-inspect-the-dry-run-plan---plan)
+  - [3.3 Execute hardware lockdown](#33-execute-hardware-lockdown---confirm-irreversible)
+  - [3.4 Verify the security state](#34-verify-the-security-state)
 - [4. Set PINs, Provision the Update Key, and Create SSH Keys](#4-set-pins-provision-the-update-key-and-create-ssh-keys)
-  - [4.1 Change the default PINs](#41-change-the-default-pins)
-  - [4.2 Provision the on-device ML-DSA-87 update key](#42-provision-the-on-device-ml-dsa-87-update-key)
-  - [4.3 Provision SSH key(s)](#43-provision-ssh-keys)
 - [5. Updating Firmware Over USB CCID (A/B OTA)](#5-updating-firmware-over-usb-ccid-ab-ota)
-  - [5.1 Download and verify the new release](#51-download-and-verify-the-new-release)
-  - [5.2 Sign and upload over CCID](#52-sign-and-upload-over-ccid)
-  - [5.3 Confirm status and key persistence](#53-confirm-status-and-key-persistence)
 - [6. Rotating the ML-DSA-87 Update Key](#6-rotating-the-ml-dsa-87-update-key)
-- [7. Hardware Lockdown: HMAC + Secure Boot v2 + Flash Encryption (Irreversible)](#7-hardware-lockdown-hmac--secure-boot-v2--flash-encryption-irreversible)
+- [7. Key Custody and UART0 Recovery](#7-key-custody-and-uart0-recovery)
 - [8. Recovery and Troubleshooting](#8-recovery-and-troubleshooting)
 
 ---
@@ -38,7 +26,7 @@ This guide walks through the full lifecycle of a PQCARD device (LOLIN S2 Mini / 
 ## Prerequisites
 
 - **Hardware**: LOLIN S2 Mini (ESP32-S2) and a USB-C **data** cable.
-- **Host software**: `pqcard`, `pqcard-agent`, `esptool`, `espsecure`, `openssl` 3.5+ (with `ML-DSA-87`), `age`, `pinentry`, and a running `pcscd` service. Follow [INSTALL.md](INSTALL.md) for Ubuntu/Debian and NixOS setup instructions before starting.
+- **Host software**: `pqcard`, `pqcard-agent`, `esptool`, `espefuse`, `espsecure`, `openssl` 3.5+ (with `ML-DSA-87`), `age`, `pinentry`, and a running `pcscd` service. Follow [INSTALL.md](INSTALL.md) for Ubuntu/Debian and NixOS setup instructions before starting.
 
 ---
 
@@ -95,107 +83,99 @@ diff -ru keys-<BOARD-SERIAL> keys-verify
 rm -rf keys-verify
 ```
 
-Store `pqcard-keys-<BOARD-SERIAL>.tar.age` in an offline backup (password manager, encrypted USB drive, etc.). Once verified, you can remove the plaintext `keys-<BOARD-SERIAL>/` directory — both `pqcard export` and `pqcard update` accept `.tar.age` directly (pass `--identity <keyfile>` if you encrypted with an `age` recipient instead of a passphrase).
+Store `pqcard-keys-<BOARD-SERIAL>.tar.age` in an offline backup (password manager, encrypted USB drive, etc.). Once verified, you can remove the plaintext `keys-<BOARD-SERIAL>/` directory — `pqcard lockdown`, `pqcard export`, and `pqcard update` accept `.tar.age` directly (pass `--identity <keyfile>` if you encrypted with an `age` recipient instead of a passphrase).
 
 ---
 
-## 2. Download, Verify, and Sign the Latest Firmware
+## 2. Download and Verify the Lockdown Firmware
 
-### 2.1 Download and verify the release archive
-
-Download the latest `pqcard-firmware-<VERSION>.zip` and `SHA256SUMS` from the [GitHub Releases page](https://github.com/gjolly/pqcard/releases):
+Download the lockdown archive and its checksums from [GitHub Releases](https://github.com/gjolly/pqcard/releases). PQCARD publishes unsigned, unencrypted firmware under a bring-your-own-keys model. In the next step, `pqcard lockdown` signs and encrypts the images with your per-device key bundle before flashing them.
 
 ```sh
-VERSION=v0.4.0   # replace with the latest published tag
+VERSION=vX.Y.Z   # replace with the release tag you want to install
 BASE_URL="https://github.com/gjolly/pqcard/releases/download/${VERSION}"
+ARCHIVE="pqcard-firmware-lockdown-${VERSION}.zip"
 
-curl -fsSLO "${BASE_URL}/pqcard-firmware-${VERSION}.zip"
+curl -fsSLO "${BASE_URL}/${ARCHIVE}"
 curl -fsSLO "${BASE_URL}/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-Or with the GitHub CLI:
+Once the lockdown archive reports `OK`, extract it.
 
 ```sh
-gh release download --repo gjolly/pqcard \
-  --pattern "pqcard-firmware-*.zip" \
-  --pattern "SHA256SUMS"
-sha256sum -c --ignore-missing SHA256SUMS
+unzip -d pqcard-fw-lockdown "${ARCHIVE}"
 ```
-
-Unzip the release into a working directory:
-
-```sh
-unzip -d pqcard-fw "pqcard-firmware-${VERSION}.zip"
-```
-
-Each GitHub Release publishes unsigned BYOK ESP32-S2 A/B OTA archives built from the pinned ESP-IDF 5.5 toolchain with `esp_app_desc_t.version` set to the tag without the leading `v` (for example `v0.1.0` → `0.1.0`):
-
-- `SHA256SUMS` — SHA-256 checksums covering both firmware archives.
-- `pqcard-firmware-<VERSION>.zip` — default **soft** flavor (zero eFuses burned, software storage fallback) for sections 2–6.
-- `pqcard-firmware-lockdown-<VERSION>.zip` — **lockdown** flavor (`HMAC_UP` + Secure Boot v2 + Release Flash Encryption) for [Section 7](#7-hardware-lockdown-hmac--secure-boot-v2--flash-encryption-irreversible).
-
-Each archive contains the ESP32-S2 A/B OTA build outputs at its root:
-  - `bootloader/bootloader.bin` (flash offset `0x1000`)
-  - `partition_table/partition-table.bin` (flash offset `0x10000`)
-  - `ota_data_initial.bin` (flash offset `0x18000`)
-  - `pico_openpgp.bin` (flash offset `0x20000` for initial flash, or streamed into the inactive A/B slot via `pqcard update`)
-  - `flash_args` (ESP-IDF `esptool` options and offsets; leaves `part0` at `0x200000` untouched)
-
-### 2.2 Sign and export `esptool` artifacts
-
-Use `pqcard export` to sign the bootloader and application image with your device's RSA-3072 key, verify both signatures host-side via `espsecure`, and generate a self-contained `flash_args` directory:
-
-```sh
-pqcard export \
-  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
-  --build-dir pqcard-fw \
-  --out out-signed
-```
-
-Expected output:
-
-```text
-Exported signed esptool artifacts to out-signed
-  bootloader : bootloader.signed.bin
-  part table : partition-table.bin
-  otadata    : ota_data_initial.bin
-  app        : pico_openpgp.signed.bin
-  flash_args : flash_args
-```
-
-> `out-signed/flash_args` writes only `0x1000` (bootloader), `0x10000` (partition table), `0x18000` (`otadata`), and `0x20000` (`ota_0`). The key-storage partition `part0` (`0x200000`, 1 MB) is **not** touched, so any pre-existing SSH/OpenPGP keys on the card survive an A/B layout upgrade intact.
 
 ---
 
-## 3. Initial Flash Over USB ROM Download Mode
+## 3. Install the Firmware and Permanently Lock Down the Device
 
-1. Put the LOLIN S2 Mini into **USB ROM download mode**:
-   - Hold the **BOOT** button (`GPIO0`),
-   - Press and release **RST**,
-   - Release **BOOT**.
-2. Confirm the ROM bootloader serial port appeared (usually `/dev/ttyACM0`):
-   ```sh
-   ls -la /dev/ttyACM*
-   ```
-3. Flash the signed A/B image:
-   ```sh
-   (cd out-signed && esptool --chip esp32s2 --port /dev/ttyACM0 write-flash @flash_args)
-   ```
-4. Press **RST** on the board to leave ROM download mode and boot into normal USB CCID mode.
-5. Verify the card responds and reports the expected firmware version and A/B OTA state:
-   ```sh
-   pqcard status
-   pqcard update-key status
-   ```
-   Expected output:
-   ```text
-   version=1 slots=8 pw1_retries=3 pw3_retries=3
-   levels=44,65,87
-   slot=0 boot=confirmed session=idle version=0.4.0 security_version=1
-   update_key=unprovisioned
-   ```
-   If you are upgrading an existing card, confirm your keys survived with `pqcard list`.
+`pqcard lockdown` can provision a fresh board directly. It enables the HMAC eFuse storage root, RSA-3072 Secure Boot v2, and Release XTS-AES-256 Flash Encryption in one ROM download session.
+
+### 3.1 Pre-lockdown checklist
+
+Complete these checks before running `pqcard lockdown --confirm`.
+
+- [ ] Your encrypted key bundle is backed up in two separate locations and you have rehearsed restoring it with `pqcard keys unpack`.
+- [ ] You have a second enrolled PQCARD or an offline recovery SSH key in `authorized_keys` or GitHub before relying on this card for access.
+- [ ] If the board already holds SSH keys, you are ready to re-enroll replacements or re-import keys you hold separately. Lockdown erases the card's storage partition (`part0`).
+- [ ] You accept the permanent loss of USB ROM download. On a LOLIN S2 Mini, future firmware updates require a working USB CCID connection and the matching signing keys.
+
+### 3.2 Inspect the dry-run plan (`--plan`)
+
+Put the board into USB ROM download mode (hold **BOOT**, tap **RST**, release **BOOT**), verify `/dev/ttyACM0` is present, and run `--plan` (strictly read-only):
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --build-dir pqcard-fw-lockdown \
+  --plan
+```
+
+Confirm the printed `Device MAC`, `CRYPT_CNT: 0 -> 7`, `SECURE_BOOT: disabled -> enabled`, and `DIS_DOWNLOAD_MODE is NOT burned`.
+
+### 3.3 Execute hardware lockdown (`--confirm`, **IRREVERSIBLE**)
+
+With the board still in ROM download mode (if `espefuse` reset `/dev/ttyACM0` after `--plan`, wait 1–2 s for it to re-enumerate):
+
+```sh
+pqcard lockdown \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --port /dev/ttyACM0 \
+  --build-dir pqcard-fw-lockdown \
+  --confirm \
+  --serial <BOARD-SERIAL>
+```
+
+Type `LOCKDOWN <mac>` when prompted. `pqcard lockdown` will:
+
+1. **Before burning any eFuses:** RSA-3072 sign and verify `bootloader.bin` and `pico_openpgp.bin`, check the 4 KB signature size budgets, and XTS-AES-256 pre-encrypt all four flash artifacts (`0x1000`, `0x10000`, `0x18000`, `0x20000`) with `flash_encryption_key.bin` (with round-trip verification).
+2. Burn any unprovisioned symmetric keys (`BLOCK_KEY3` `HMAC_UP`, `BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2`, all rd/wr/purpose protected).
+3. Burn `BLOCK_KEY0` (`SECURE_BOOT_DIGEST0`, write/purpose protected, readable) and revoke unused digest slots 1 & 2 (`SECURE_BOOT_KEY_REVOKE1=1`, `SECURE_BOOT_KEY_REVOKE2=1`), then verify the key blocks via `espefuse summary`.
+4. Erase `part0` (`0x200000`, 1 MiB) and flash the four signed + pre-encrypted artifacts with `esptool write-flash --after no-reset`.
+5. Burn all security activation eFuses in one atomic `espefuse` batch (`DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`, `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `ENABLE_SECURITY_DOWNLOAD=1`, `SPI_BOOT_CRYPT_CNT=7`, `SECURE_BOOT_EN=1`, `write-protect-efuse RD_DIS`).
+6. Prompt you to press the **RST** button (or unplug/replug USB) to exit ROM download mode, wait for CCID re-enumeration, and verify the post-reboot `pqcard status`.
+
+### 3.4 Verify the security state
+
+```sh
+pqcard status
+```
+
+Confirm the output includes:
+
+```text
+build=lockdown hmac_key_id=3
+hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)
+fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)
+crypt_cnt=7(enabled)
+secure_boot=enabled digests=0:present,1:revoked,2:revoked
+secure_download=enabled jtag=hard+soft-disabled
+```
+
+Continue to [Section 4](#4-set-pins-provision-the-update-key-and-create-ssh-keys) to set PINs and provision the update key and SSH keys on the locked-down device.
 
 ---
 
@@ -260,19 +240,24 @@ After initial onboarding, you **do not** need ROM download mode, `esptool`, or a
 
 ### 5.1 Download and verify the new release
 
+Use the **lockdown** archive for every update to a locked-down board. Check that the archive reports `OK` before extracting it.
+
 ```sh
-NEW_VERSION=v0.4.1   # replace with the target release tag
+NEW_VERSION=vX.Y.Z   # replace with the target release tag
 BASE_URL="https://github.com/gjolly/pqcard/releases/download/${NEW_VERSION}"
 
-curl -fsSLO "${BASE_URL}/pqcard-firmware-${NEW_VERSION}.zip"
+curl -fsSLO "${BASE_URL}/pqcard-firmware-lockdown-${NEW_VERSION}.zip"
 curl -fsSLO "${BASE_URL}/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
-unzip -d pqcard-fw-new "pqcard-firmware-${NEW_VERSION}.zip"
+```
+
+```sh
+unzip -d pqcard-fw-new "pqcard-firmware-lockdown-${NEW_VERSION}.zip"
 ```
 
 ### 5.2 Sign and upload over CCID
 
-Run `pqcard update` with your key bundle and the new `pico_openpgp.bin`:
+Run `pqcard update` with your key bundle and the new `pico_openpgp.bin`. If you have rotated the ML-DSA-87 key, follow the [update instructions after rotation](#updating-after-rotation).
 
 ```sh
 pqcard update \
@@ -297,11 +282,12 @@ Updated slot 0 -> 1 (0.4.0 -> 0.4.1, boot=confirmed, 589824 bytes in 12.2s)
 ### 5.3 Confirm status and key persistence
 
 ```sh
+pqcard status
 pqcard update-key status
 pqcard list
 ```
 
-Your existing SSH keys in `part0` remain untouched across every OTA update.
+Confirm that the firmware still reports `build=lockdown`, the new version is running with `boot=confirmed`, and your SSH keys are present.
 
 ---
 
@@ -324,94 +310,24 @@ The rotation statement is signed by the old ML-DSA-87 key; once committed, updat
 
 > **Important:** Once hardware Secure Boot v2 is enabled on a device, the RSA-3072 Secure Boot digest in eFuse is immutable. Keep your original `secure_boot_signing_key.pem` backed up even if you rotate the ML-DSA-87 update key.
 
+### Updating after rotation
+
+Sign the new app with the original Secure Boot key, then use the rotated bundle to sign the update manifest.
+
+```sh
+pqcard export \
+  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
+  --build-dir pqcard-fw-new \
+  --out out-ota-signed
+
+pqcard update --no-rsa-sign \
+  --keys pqcard-keys-<BOARD-SERIAL>-v2.tar.age \
+  out-ota-signed/pico_openpgp.signed.bin
+```
+
 ---
 
-## 7. Hardware Lockdown: HMAC + Secure Boot v2 + Flash Encryption (Irreversible)
-
-> **BYOK all-or-nothing lockdown:** PQCARD never ships vendor-signed or pre-encrypted firmware. A single `pqcard lockdown --plan/--confirm` run enables all three hardware security layers together in one ROM download session:
-> 1. **HMAC eFuse storage root** (`BLOCK_KEY3` `HMAC_UP`, `OPENPGP_HMAC_KEY_ID=3`, fresh random 32-byte key never stored off-chip).
-> 2. **RSA-3072 Secure Boot v2** (`BLOCK_KEY0` `SECURE_BOOT_DIGEST0`, slots 1 & 2 revoked, `SECURE_BOOT_EN=1`, `ENABLE_SECURITY_DOWNLOAD=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `WR_DIS_RD_DIS=1`).
-> 3. **Release XTS-AES-256 Flash Encryption** (`BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2` from your bundle's `flash_encryption_key.bin`, `SPI_BOOT_CRYPT_CNT=7`, `part0` marked `encrypted`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`, `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`).
->
-> `DIS_DOWNLOAD_MODE` is **not** burned, so UART0 Secure Download Mode recovery remains available if UART0 (`GPIO43`/`GPIO44`) is wired.
-
-### 7.1 Pre-lockdown checklist (complete BEFORE `--confirm`)
-
-Do **not** run `pqcard lockdown --confirm` until every item below is verified:
-
-- [ ] Dual-signature CCID A/B OTA (`pqcard update`) has been verified on this board ([Section 5](#5-updating-firmware-over-usb-ccid-ab-ota)).
-- [ ] Your encrypted key bundle (`pqcard-keys-<SERIAL>.tar.age`) is backed up in two separate locations and restore (`pqcard keys unpack`) has been rehearsed.
-- [ ] You have a second enrolled PQCARD or offline recovery SSH key in `authorized_keys` / GitHub in case the board is ever lost or damaged.
-- [ ] You have backed up or are ready to re-enroll any existing SSH keys (`part0` is erased during lockdown so no plaintext sectors remain under Flash Encryption).
-- [ ] You accept that **USB ROM download is permanently disabled** on ESP32-S2 once `SECURE_BOOT_EN=1` is burned. On a LOLIN S2 Mini (which does not expose UART0 `GPIO43`/`GPIO44`), dual-signature CCID A/B OTA (`pqcard update`) is the **only** remaining firmware update path.
-
-### 7.2 Download and verify the `lockdown` release archive
-
-Download `pqcard-firmware-lockdown-<TAG>.zip` and `SHA256SUMS` from the [GitHub Releases](https://github.com/gjolly/pqcard/releases) page, verify the checksum, and unzip:
-
-```sh
-sha256sum -c --ignore-missing SHA256SUMS
-unzip -d pqcard-fw-lockdown pqcard-firmware-lockdown-<TAG>.zip
-```
-
-*(Alternatively, on NixOS you can build it locally with `PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 BUILD_DIR=pqcard-fw-lockdown bash firmware/build.sh`.)*
-
-### 7.3 Inspect the dry-run plan (`--plan`)
-
-Put the board into USB ROM download mode (hold **BOOT**, tap **RST**, release **BOOT**), verify `/dev/ttyACM0` is present, and run `--plan` (strictly read-only):
-
-```sh
-pqcard lockdown \
-  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
-  --port /dev/ttyACM0 \
-  --build-dir pqcard-fw-lockdown \
-  --plan
-```
-
-Confirm the printed `Device MAC`, `CRYPT_CNT: 0 -> 7`, `SECURE_BOOT: disabled -> enabled`, and `DIS_DOWNLOAD_MODE is NOT burned`.
-
-### 7.4 Execute hardware lockdown (`--confirm`, **IRREVERSIBLE**)
-
-With the board still in ROM download mode (if `espefuse` reset `/dev/ttyACM0` after `--plan`, wait 1–2 s for it to re-enumerate):
-
-```sh
-pqcard lockdown \
-  --keys pqcard-keys-<BOARD-SERIAL>.tar.age \
-  --port /dev/ttyACM0 \
-  --build-dir pqcard-fw-lockdown \
-  --confirm \
-  --serial <BOARD-SERIAL>
-```
-
-Type `LOCKDOWN <mac>` when prompted. `pqcard lockdown` will:
-
-1. **Before burning any eFuses:** RSA-3072 sign and verify `bootloader.bin` and `pico_openpgp.bin`, check the 4 KB signature size budgets, and XTS-AES-256 pre-encrypt all four flash artifacts (`0x1000`, `0x10000`, `0x18000`, `0x20000`) with `flash_encryption_key.bin` (with round-trip verification).
-2. Burn any unprovisioned symmetric keys (`BLOCK_KEY3` `HMAC_UP`, `BLOCK_KEY1`/`BLOCK_KEY2` `XTS_AES_256_KEY_1/2`, all rd/wr/purpose protected).
-3. Burn `BLOCK_KEY0` (`SECURE_BOOT_DIGEST0`, write/purpose protected, readable) and revoke unused digest slots 1 & 2 (`SECURE_BOOT_KEY_REVOKE1=1`, `SECURE_BOOT_KEY_REVOKE2=1`), then verify the key blocks via `espefuse summary`.
-4. Erase `part0` (`0x200000`, 1 MiB) and flash the four signed + pre-encrypted artifacts with `esptool write-flash --after no-reset`.
-5. Burn all security activation eFuses in one atomic `espefuse` batch (`DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`, `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `ENABLE_SECURITY_DOWNLOAD=1`, `SPI_BOOT_CRYPT_CNT=7`, `SECURE_BOOT_EN=1`, `write-protect-efuse RD_DIS`).
-6. Prompt you to press the **RST** button (or unplug/replug USB) to exit ROM download mode, wait for CCID re-enumeration, and verify the post-reboot `pqcard status`.
-
-### 7.5 Verify security state and re-initialize PINs / keys
-
-```sh
-pqcard status
-```
-
-Confirm the output includes:
-
-```text
-build=lockdown hmac_key_id=3
-hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)
-fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)
-crypt_cnt=7(enabled)
-secure_boot=enabled digests=0:present,1:revoked,2:revoked
-secure_download=enabled jtag=hard+soft-disabled
-```
-
-Because `part0` was wiped, repeat [Section 4](#4-set-pins-provision-the-update-key-and-create-ssh-keys) to change the default PINs (`pqcard pin change`), re-provision your ML-DSA-87 update key (`pqcard update-key provision`), and generate/import your SSH keys. All `part0` reads/writes are now transparently XTS-AES-256 encrypted at rest. To clear all SSH slots later without touching PINs or the update key, run `pqcard reset`.
-
-### 7.6 Key custody, CCID OTA vs UART0 recovery, and key-loss consequences
+## 7. Key Custody and UART0 Recovery
 
 Your encrypted `.tar.age` key bundle contains three per-device keys (plus the on-chip `BLOCK_KEY3` `HMAC_UP` key which never leaves the silicon):
 
@@ -442,7 +358,7 @@ Your encrypted `.tar.age` key bundle contains three per-device keys (plus the on
 
 ## 8. Recovery and Troubleshooting
 
-Every failure path leaves the active OTA slot bootable and preserves `part0` keys:
+These errors apply to `pqcard update` over USB CCID. An incomplete transfer leaves the active OTA slot and `part0` intact.
 
 | Exit code | Error | Cause | What to do |
 | --- | --- | --- | --- |
@@ -459,6 +375,10 @@ Entering an incorrect `PW3` returns `Card returned 63C<remaining>` (3 retries to
 ### Power loss mid-update
 
 Unplugging USB during `pqcard update` is safe: `otadata` is only updated after the full image has been written and verified at `END`. Replug the card, confirm `pqcard update-key status` shows `boot=confirmed session=idle` on your previous slot, and retry the update.
+
+### Neither OTA slot boots after lockdown
+
+On a LOLIN S2 Mini, replace the board and re-enroll your SSH keys. Boards with exposed UART0 may be recoverable with the original Secure Boot and flash encryption keys. See [Section 7](#7-key-custody-and-uart0-recovery) for UART0 recovery and the [board replacement procedure](SECURITY-ARCH.md#brick-risk-and-replacement-procedure) for migration.
 
 ### Further reading
 

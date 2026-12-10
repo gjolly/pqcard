@@ -80,7 +80,7 @@ Or flash the unsigned local build directly during development:
 (cd pico-openpgp/build && esptool --chip esp32s2 --port /dev/ttyACM0 write-flash @flash_args)
 ```
 
-Tap **RST** after flashing to boot into normal USB CCID mode. Subsequent updates to an already-onboarded board can be pushed directly over CCID with `pqcard update --keys ... pico-openpgp/build/pico_openpgp.bin` (see [ONBOARDING.md](ONBOARDING.md#5-updating-firmware-over-usb-ccid-ab-ota)).
+Tap **RST** after flashing to boot into normal USB CCID mode. For subsequent development updates over CCID, use the local app image with the same firmware flavor as the installed image. See [Development and Evaluation](DEVELOPMENT.md#try-card-features-and-firmware-updates). For production provisioning, use a lockdown build and follow [ONBOARDING.md](ONBOARDING.md).
 
 ---
 

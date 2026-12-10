@@ -2,6 +2,8 @@
 
 PQCARD turns an inexpensive ESP32-S2 board into a USB smart card for storing post-quantum SSH keys off-host. Very few hardware security modules currently support post-quantum signature algorithms, yet keeping private keys off a general-purpose laptop—out of reach of local software and autonomous agents—remains important. PQCARD holds your keys on the device and signs payloads on-card without exposing the private key material.
 
+PQCARD is feature complete. The [onboarding guide](docs/ONBOARDING.md) installs the standard **lockdown** firmware. For a reversible setup for evaluation and development, see [Development and Evaluation](docs/DEVELOPMENT.md).
+
 PQCARD exposes three SSH key types.
 
 - `ssh-mldsa44-ed25519` (ML-DSA-44 + Ed25519)
@@ -23,9 +25,7 @@ ssh user@host                    # authenticate with a card key
 ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 ```
 
-## Demo
-
-![Hardware demonstration](docs/pqcard.gif)
+Go watch [the demo](docs/pqcard.gif)!
 
 ## Why this project exists
 
@@ -63,14 +63,15 @@ Bug reports and security disclosures are welcome and may be reviewed or addresse
 | Guide | What it covers |
 | --- | --- |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install host tools (`pqcard`, `pqcard-agent`, `pcscd`, `esptool`, `openssl` 3.5+, `age`, `pinentry`) on **Ubuntu / Debian** and **NixOS** |
-| [docs/ONBOARDING.md](docs/ONBOARDING.md) | Generate & back up your per-device key bundle, download/sign/flash the initial release, provision the ML-DSA-87 update key, run **CCID A/B OTA updates**, and execute **hardware lockdown** (HMAC + Secure Boot v2 + Release Flash Encryption) |
+| [docs/ONBOARDING.md](docs/ONBOARDING.md) | Back up your per-device key bundle, install the **lockdown** firmware with irreversible hardware provisioning, and apply **CCID A/B OTA updates** |
 | [docs/USAGE.md](docs/USAGE.md) | Quick start, creating/importing/deleting SSH keys, running `pqcard-agent` as a user service, PIN/BOOT approval, and OpenSSH compatibility |
-| [docs/BUILD.md](docs/BUILD.md) | Build the ESP32-S2 firmware from source on NixOS, inspect/back up flash, and run local checks (`nix run .#check`, `nix run .#qemu-ci`, CodeQL) |
 
 ## Technical documentation
 
 | Document | What it covers |
 | --- | --- |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Try PQCARD with the **soft** firmware and keep USB ROM reflashing available |
+| [docs/BUILD.md](docs/BUILD.md) | Build the ESP32-S2 firmware from source on NixOS, inspect and back up flash, and run local checks |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end architecture and runtime dependency stack (ESP-IDF, FreeRTOS, TinyUSB, `pico-keys-sdk`, `pico-openpgp`, `mldsa-native`, `mbedTLS`, and host stack) |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | Card key records, OpenSSH wire formats, signing APDUs (`0x70`–`0x73`), and SSH agent protocol |
 | [docs/CCID-OTA-PROTOCOL.md](docs/CCID-OTA-PROTOCOL.md) | 4 MB flash partition layout, `INS_PQC_UPDATE` (`0x74`) wire format, dual-signature verification, and rollback |
@@ -104,10 +105,10 @@ See [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) for the detailed security arc
 - Private keys are generated on-card or imported once; there is no export command.
 - Signing uses PW1 and, by default, waits for the BOOT button. Generate, import, delete, and OTA operations use PW3.
 - Import sends only private material; the card derives the public key and the host rejects a mismatch. The agent imports into a free slot and never overwrites or deletes a card key. `pqcard import` asks before replacing an occupied slot, and `pqcard delete` asks before erasing one.
-- PIN retries and the encrypted key container use the Pico OpenPGP storage design. The default `soft` release runs with zero eFuses burned (software storage fallback); optional hardware lockdown (`PQCARD_LOCKDOWN=1` / `pqcard lockdown`) binds storage to a read-protected `HMAC_UP` eFuse (`BLOCK_KEY3`), enables RSA-3072 Secure Boot v2, and enables Release XTS-AES-256 Flash Encryption. See [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) and [docs/ONBOARDING.md](docs/ONBOARDING.md).
+- PIN retries and the encrypted key container use the Pico OpenPGP storage design. Hardware lockdown binds storage to a read-protected `HMAC_UP` eFuse (`BLOCK_KEY3`) and enables RSA-3072 Secure Boot v2 and Release XTS-AES-256 Flash Encryption. See [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md).
 - `keygen --unsafe-no-button` exists only for development and prints a warning.
 - The standalone `ecdsa-sha2-nistp521` key type is classical-only and is not post-quantum. It exists so users can keep a hardware-backed key while server and distro support for composite ML-DSA catches up.
-- This firmware is developer-oriented and has not been audited for production use; anti-rollback is not enabled.
+- The firmware has not undergone an independent security audit. It does not enforce anti-rollback.
 
 ## Limitations
 

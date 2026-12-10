@@ -8,15 +8,11 @@ PQCARD exposes three SSH key types.
 - `ssh-mldsa87-p384` (ML-DSA-87 + ECDSA P-384)
 - `ecdsa-sha2-nistp521` (standalone ECDSA P-521, transitional classical key)
 
-`ssh-mldsa44-ed25519` and `ssh-mldsa87-p384` are the post-quantum composite target. `ecdsa-sha2-nistp521` is deliberately **not** post-quantum: we expose it so users can carry a hardware-backed P-521 key today, while server-side software and distro OpenSSH catch up and start accepting the composite algorithms. In light of recent reports of AI-assisted cryptanalytic advances and calls to accelerate post-quantum migration, we conservatively prefer P-521 for transitional classical authentication because of its higher classical security margin. This is a precautionary choice, not a claim that smaller curves have been publicly demonstrated to be practically broken. It is meant as a transition bridge, not a replacement for PQC. Users should move to a composite ML-DSA key once their servers and clients support it.
-
 **Why these algorithms.** The card does not invent its own key types. It exposes key types that upstream OpenSSH already understands, so keys work with stock `ssh`, `ssh-add`, `ssh-keygen`, and `sshd` without a custom client:
 
 - `ssh-mldsa44-ed25519` is enabled by default in stock OpenSSH 10.6+.
 - `ssh-mldsa87-p384` is implemented upstream but is not enabled by default; it needs a build containing commit `fc6f265302adcbf88c5b4273e9cc9f4e5f81ab94` (or the 10.6p2 backport linked below).
 - `ecdsa-sha2-nistp521` is a standard RFC 5656 key type that stock OpenSSH and GitHub already accept.
-
-The card also implements ML-DSA-44/65/87 and Ed25519/Ed448/ECDSA P-256/P-384/P-521 internally, but it only exposes composite algorithms that upstream OpenSSH can verify (plus the transitional standalone P-521 key). A future SSH composite can be added through a host-side mapping if it uses the primitives and signing format the firmware already supports.
 
 The private keys never leave the card. A small host agent exposes them through `SSH_AUTH_SOCK`, so with the agent running, normal OpenSSH tools can use them:
 
@@ -26,6 +22,10 @@ ssh-add ~/.ssh/id_mldsa87_p384   # import an existing key into the card
 ssh user@host                    # authenticate with a card key
 ssh-keygen -Y sign -f ~/.ssh/id_mldsa87_p384.pub -n file message.txt
 ```
+
+## Demo
+
+![Hardware demonstration](docs/pqcard.gif)
 
 ## Why this project exists
 

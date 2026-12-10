@@ -10,6 +10,7 @@ import time
 from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from .ccid import no_readers_message
 from .encoding import ListRecord
 
 if TYPE_CHECKING:
@@ -258,7 +259,7 @@ def connect_card(reader_name: str | None = None) -> CardConnection:
     except Exception as error:
         raise CardUnavailable(f"cannot enumerate PC/SC readers: {error}") from error
     if not available:
-        raise CardUnavailable("no PC/SC readers found")
+        raise CardUnavailable(no_readers_message())
 
     names = [str(reader) for reader in available]
     if reader_name is not None:

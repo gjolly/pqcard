@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import difflib
 import getpass
 import hashlib
 import shlex
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TextIO, cast
 
-from . import __version__, export, keyfile, keys, update
+from . import __version__, ccid, export, keyfile, keys, update
 from . import encoding as pqc
 from .transport import (
     CardConnection,
@@ -184,6 +185,11 @@ class LockdownArgs(Protocol):
     port_timeout: float
     reconnect_timeout: float
     reader: str | None
+
+
+class SetupCcidArgs(Protocol):
+    diff: bool
+    print_plist: bool
 
 
 class MainArgs(Protocol):
@@ -793,6 +799,35 @@ def command_env(args: object) -> None:
     print(f"export SSH_AUTH_SOCK={shlex.quote(str(agent.default_socket_path()))}")
 
 
+def command_setup_ccid(args: SetupCcidArgs) -> int:
+    path = ccid.locate_plist()
+    if args.diff or args.print_plist:
+        original = path.read_bytes().decode("utf-8")
+        updated = ccid.updated_plist(original)
+        if args.print_plist:
+            sys.stdout.write(updated)
+        elif updated != original:
+            sys.stdout.writelines(
+                difflib.unified_diff(
+                    original.splitlines(keepends=True),
+                    updated.splitlines(keepends=True),
+                    fromfile=str(path),
+                    tofile=str(path) + " (updated)",
+                )
+            )
+        else:
+            print(f"PQCARD is already registered in {path}.", file=sys.stderr)
+        return 0
+
+    backup = ccid.register(path)
+    if backup is None:
+        print(f"PQCARD is already registered in {path}.")
+    else:
+        print(f"Registered PQCARD in {path}. Backup: {backup}")
+        print("Run sudo systemctl restart pcscd to load the updated configuration.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"pqcard {__version__}")
@@ -801,6 +836,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = commands.add_parser("status", help="read PQC_STATUS")
     status.set_defaults(func=command_status)
+
+    setup_ccid = commands.add_parser(
+        "setup-ccid", help="register PQCARD with the Linux libccid driver"
+    )
+    ccid_output = setup_ccid.add_mutually_exclusive_group()
+    ccid_output.add_argument("--diff", action="store_true", help="preview the changes")
+    ccid_output.add_argument(
+        "--print",
+        dest="print_plist",
+        action="store_true",
+        help="print the complete plist",
+    )
 
     list_command = commands.add_parser("list", help="list occupied slots")
     list_command.set_defaults(func=command_list)
@@ -1306,7 +1353,7 @@ def command_lockdown(raw_args: object) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = cast("MainArgs", build_parser().parse_args(argv))
-    if args.command in {"agent", "env", "keys", "export", "lockdown"}:
+    if args.command in {"agent", "env", "keys", "export", "lockdown", "setup-ccid"}:
         try:
             if args.command == "env":
                 command_env(args)
@@ -1317,6 +1364,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return command_export(args)
             if args.command == "lockdown":
                 return command_lockdown(args)
+            if args.command == "setup-ccid":
+                return command_setup_ccid(cast("SetupCcidArgs", args))
             return command_agent(args)
         except (CardStatus, OSError, ValueError) as error:
             print(error, file=sys.stderr)

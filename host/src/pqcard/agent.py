@@ -32,6 +32,7 @@ from typing import IO, TYPE_CHECKING, Literal, Protocol, TextIO, cast
 
 from . import __version__
 from . import encoding as pqc
+from .ccid import no_readers_message
 from .keyfile import AddIdentity, build_import_payload, parse_add_identity
 from .transport import (
     CardConnection,
@@ -1073,7 +1074,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.list_readers:
         names = reader_names()
         if not names:
-            print("no PC/SC readers found", file=sys.stderr)
+            print(no_readers_message(), file=sys.stderr)
             return 1
         for name in names:
             print(name)

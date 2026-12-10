@@ -8,7 +8,7 @@ PQCARD exposes three SSH key types.
 - `ssh-mldsa87-p384` (ML-DSA-87 + ECDSA P-384)
 - `ecdsa-sha2-nistp521` (standalone ECDSA P-521, transitional classical key)
 
-`ssh-mldsa44-ed25519` and `ssh-mldsa87-p384` are the post-quantum composite target. `ecdsa-sha2-nistp521` is deliberately **not** post-quantum: we expose it so users can carry a hardware-backed P-521 key today, while server-side software and distro OpenSSH catch up and start accepting the composite algorithms. At the time of writing, we believe that ECC algorithms offering less than 200 bits of security are compromised; P-521 is the strongest NIST-approved ECC algorithm. It is meant as a transition bridge, not a replacement for PQC. Users should move to a composite ML-DSA key once their servers and clients support it.
+`ssh-mldsa44-ed25519` and `ssh-mldsa87-p384` are the post-quantum composite target. `ecdsa-sha2-nistp521` is deliberately **not** post-quantum: we expose it so users can carry a hardware-backed P-521 key today, while server-side software and distro OpenSSH catch up and start accepting the composite algorithms. In light of recent reports of AI-assisted cryptanalytic advances and calls to accelerate post-quantum migration, we conservatively prefer P-521 for transitional classical authentication because of its higher classical security margin. This is a precautionary choice, not a claim that smaller curves have been publicly demonstrated to be practically broken. It is meant as a transition bridge, not a replacement for PQC. Users should move to a composite ML-DSA key once their servers and clients support it.
 
 **Why these algorithms.** The card does not invent its own key types. It exposes key types that upstream OpenSSH already understands, so keys work with stock `ssh`, `ssh-add`, `ssh-keygen`, and `sshd` without a custom client:
 
@@ -77,6 +77,27 @@ Bug reports and security disclosures are welcome and may be reviewed or addresse
 | [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) | Security architecture, threat model, eFuse map, `DIS_DOWNLOAD_MODE` policy, and residual risks |
 | [docs/STATIC-ANALYSIS.md](docs/STATIC-ANALYSIS.md) | Local and CI checks, CBMC, CodeQL, baseline and suppression policy |
 | [docs/QEMU-CI.md](docs/QEMU-CI.md) | Headless ESP32-S2 QEMU + Linux KVM USB/IP test harness |
+
+## Threat model
+
+PQCARD prioritizes cryptographic resilience under uncertainty and keeping SSH private keys off general-purpose hosts. The following table describes design priorities, not independently verified security guarantees. Hardware-dependent protections assume successful hardware lockdown.
+
+| Threat | Priority | Mitigation or residual risk |
+| --- | --- | --- |
+| AI-assisted ECC cryptanalysis | Critical | Composite ML-DSA signatures; standalone P-521 is transitional and classical-only |
+| Host malware extracting SSH keys | Critical | On-card generation and signing; imported keys may have existing off-card copies |
+| Autonomous software requesting signatures | Critical | On-card physical presence by default |
+| Device theft | High | Hardware-bound storage and PIN after lockdown |
+| Malicious or vulnerable firmware | High | Owner-controlled Secure Boot and dual-signature CCID OTA; firmware rollback remains possible |
+| Physical flash replay | Residual risk | Flash encryption does not provide replay protection |
+| Laboratory-grade physical attacks | Outside current assurance target | Stronger guarantees require different hardware |
+| Quantum compromise of ROM Secure Boot | Residual platform limitation | Immutable RSA-3072 root of trust; future hardware migration |
+
+Physical presence prevents unattended signing when enabled, but does not establish informed authorization of a specific SSH destination or operation. The card receives a digest, not a trusted display of the request. A compromised host can therefore substitute a signing request while the user is approving another operation.
+
+Under the BYOK model, keeping owner signing keys private and deleting obsolete signed firmware artifacts reduces the availability of valid rollback images, but does not prevent replay of captured flash snapshots or reuse of old signed images retained elsewhere. The device does not enforce firmware anti-rollback.
+
+See [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) for the detailed security architecture and residual risks.
 
 ## Security notes
 

@@ -11,8 +11,8 @@ The exact ESP32-S2 QEMU commit is pinned in [nix/qemu-pin.json](../nix/qemu-pin.
 To update the pin after verifying a new QEMU commit:
 
 1. Update `rev` in `nix/qemu-pin.json` to the full 40-character commit SHA.
-2. Push that commit to `gjolly/qemu` (`esp-develop`) before expecting remote CI
-   runners to fetch it.
+2. Push that commit to `gjolly/qemu-esp32s2` (`esp-develop`) before expecting
+   remote CI runners to fetch it.
 3. For local testing against an unpushed commit, pass `QEMU_SRC=/path/to/qemu`
    (the runner still asserts `git -C "$QEMU_SRC" rev-parse HEAD == rev`).
 

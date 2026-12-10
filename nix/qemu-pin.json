@@ -1,5 +1,5 @@
 {
-  "repo": "https://github.com/gjolly/qemu.git",
+  "repo": "https://github.com/gjolly/qemu-esp32s2.git",
   "branch": "esp-develop",
-  "rev": "3c4c15f76036a57838a2c2560573c4dbfb1b776f"
+  "rev": "51b052bedb4b399b5fb5ab2739d165ef8427962c"
 }

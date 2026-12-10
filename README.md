@@ -119,7 +119,7 @@ See [docs/SECURITY-ARCH.md](docs/SECURITY-ARCH.md) for the detailed security arc
 
 ## ESP32-S2 QEMU emulation
 
-Building and testing PQCARD involved implementing [an ESP32-S2 machine in QEMU](https://github.com/gjolly/qemu/blob/esp-develop/docs/system/xtensa/esp32s2.rst). It enables headless end-to-end testing of the firmware—including USB CCID, ROM flashing, A/B OTA updates, eFuse lockdown, Flash Encryption, and Secure Boot v2—without physical hardware. See [docs/QEMU-CI.md](docs/QEMU-CI.md) for details on the emulation setup and CI test suite.
+Building and testing PQCARD involved implementing [an ESP32-S2 machine in QEMU](https://github.com/gjolly/qemu-esp32s2/blob/esp-develop/docs/system/xtensa/esp32s2.rst). It enables headless end-to-end testing of the firmware—including USB CCID, ROM flashing, A/B OTA updates, eFuse lockdown, Flash Encryption, and Secure Boot v2—without physical hardware. See [docs/QEMU-CI.md](docs/QEMU-CI.md) for details on the emulation setup and CI test suite.
 
 ## License
 

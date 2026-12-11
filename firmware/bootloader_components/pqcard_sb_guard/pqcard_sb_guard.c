@@ -13,7 +13,7 @@ static const char *TAG = "pqcard_sb";
 
 /*
  * PQCARD never auto-burns eFuses from the bootloader on first boot (SB-01 /
- * FE-02). All eFuse writes are performed explicitly by the host via
+ * FE-02). Initial eFuse provisioning is performed explicitly by the host via
  * `pqcard lockdown`.
  *
  * When SECURE_BOOT_EN is already 1, stock esp_secure_boot_v2_permanently_enable

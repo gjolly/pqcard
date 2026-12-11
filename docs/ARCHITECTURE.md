@@ -66,7 +66,7 @@ PQCARD targets the ESP32-S2 (single-core Xtensa LX7 MCU, 4 MB internal SPI flash
 **ESP-IDF 5.5** is the underlying OS, bootloader, and hardware-abstraction platform:
 
 - **Second-stage bootloader**: parses the partition table at `0x10000`, selects `ota_0` or `ota_1` via `otadata`, verifies RSA-3072 signatures on lockdown builds, and performs automatic rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`) if a new image crashes before confirming itself.
-- **`pqcard_sb_guard`** (`firmware/bootloader_components/pqcard_sb_guard/`): links into the second-stage bootloader to wrap `esp_secure_boot_v2_permanently_enable` and `esp_flash_encrypt_init`, guaranteeing the firmware never burns eFuses autonomously at boot.
+- **`pqcard_sb_guard`** (`firmware/bootloader_components/pqcard_sb_guard/`) wraps `esp_secure_boot_v2_permanently_enable` and `esp_flash_encrypt_init` so initial eFuse provisioning stays under host control.
 - **ESP-IDF subsystems**:
   - `esp_partition`: backs `part0` (marked `encrypted`, so reads/writes are transparently encrypted when Flash Encryption is active).
   - `esp_ota_ops`: streams, verifies (`esp_ota_end()`), activates (`esp_ota_set_boot_partition()`), and confirms (`esp_ota_mark_app_valid_cancel_rollback()`) A/B firmware updates.

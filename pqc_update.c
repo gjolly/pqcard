@@ -17,6 +17,13 @@
 #include "openpgp.h"
 #include "usb.h"
 
+#ifdef PQCARD_LOCKDOWN
+#include "esp_efuse.h"
+#include "esp_efuse_table.h"
+#include "esp_flash_encrypt.h"
+#include "esp_secure_boot.h"
+#endif
+
 #define MLD_CONFIG_API_NO_SUPERCOP 1
 #define MLD_CONFIG_API_PARAMETER_SET 87
 #define MLD_CONFIG_API_NAMESPACE_PREFIX mldsa87
@@ -216,6 +223,25 @@ void pqc_update_reset_session(void) {
     g_ota_session.last_error = saved_err;
 }
 
+#ifdef PQCARD_LOCKDOWN
+static void disable_legacy_rom_download(void) {
+    /* Earlier lockdown versions left UART ROM Secure Download Mode available.
+     * Once the updated image is confirmed, close ROM download on provisioned
+     * cards that still have DIS_DOWNLOAD_MODE clear. */
+    if (esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE) || !esp_secure_boot_enabled() ||
+        esp_get_flash_encryption_mode() != ESP_FLASH_ENC_MODE_RELEASE) {
+        return;
+    }
+
+    esp_err_t err = esp_efuse_disable_rom_download_mode();
+    if (err != ESP_OK || !esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE)) {
+        printf("PQCARD ROM download migration failed: DIS_DOWNLOAD_MODE not confirmed (0x%x)\r\n", (unsigned)err);
+        return;
+    }
+    printf("PQCARD ROM download migration set DIS_DOWNLOAD_MODE=1\r\n");
+}
+#endif
+
 void pqc_update_self_test_and_confirm(void) {
     const esp_partition_t *running = esp_ota_get_running_partition();
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
@@ -233,16 +259,24 @@ void pqc_update_self_test_and_confirm(void) {
 #endif
 
     esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
-    esp_err_t err = esp_ota_get_state_partition(running, &ota_state);
-    if (err == ESP_OK && ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
-        esp_err_t confirm_err = esp_ota_mark_app_valid_cancel_rollback();
-        if (confirm_err == ESP_OK) {
-            printf("PQCARD OTA self-test passed: confirmed slot %u\r\n", (unsigned)slot_index_for_partition(running));
-        }
-        else {
-            printf("PQCARD OTA confirm failed: 0x%x\r\n", (unsigned)confirm_err);
-        }
+    if (esp_ota_get_state_partition(running, &ota_state) != ESP_OK) {
+        return;
     }
+    if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        esp_err_t confirm_err = esp_ota_mark_app_valid_cancel_rollback();
+        if (confirm_err != ESP_OK) {
+            printf("PQCARD OTA confirm failed: 0x%x\r\n", (unsigned)confirm_err);
+            return;
+        }
+        ota_state = ESP_OTA_IMG_VALID;
+        printf("PQCARD OTA self-test passed: confirmed slot %u\r\n", (unsigned)slot_index_for_partition(running));
+    }
+#ifdef PQCARD_LOCKDOWN
+    /* Also finish the migration if power was lost after confirming the OTA slot. */
+    if (ota_state == ESP_OTA_IMG_VALID) {
+        disable_legacy_rom_download();
+    }
+#endif
 }
 
 void pqc_update_get_status(pqc_ota_status_t *out) {

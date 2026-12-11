@@ -267,7 +267,7 @@ The CCID buffer is `USB_BUFFER_SIZE = 5120` bytes, accommodating the largest rep
 - `pqc_sign.c` / `pqc_sign.h`: SSH key slots, APDU handlers `0x70`–`0x73`, and CBMC-verified bounds helpers.
 - `pqc_update.c` / `pqc_update.h`: CCID A/B OTA handler `0x74` and startup self-test.
 - `firmware/prepare.sh` & `firmware/build.sh`: stages sources into pinned `pico-openpgp/` (ESP-IDF 5.5 + `pico-keys-sdk` + `mldsa-native` for levels 44/65/87), applies patches, and enforces Secure Boot v2 size budgets and `CONFIG_SPIRAM` refusal.
-- `firmware/bootloader_components/pqcard_sb_guard/`: wraps bootloader eFuse auto-burn hooks so firmware never burns eFuses autonomously.
+- `firmware/bootloader_components/pqcard_sb_guard/` suppresses automatic provisioning of Secure Boot and flash-encryption eFuses.
 - `firmware/sdkconfig.lockdown`: overlay enabling RSA-3072 Secure Boot v2 and Release XTS-AES-256 Flash Encryption while keeping build outputs unsigned/unencrypted (BYOK).
 
 ---

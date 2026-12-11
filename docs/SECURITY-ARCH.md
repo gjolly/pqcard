@@ -17,7 +17,7 @@ PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified
 
 ### Build-time and boot-time safety guards
 
-- **No autonomous eFuse burns**: Bootloader auto-burn hooks (`esp_secure_boot_v2_permanently_enable` and `esp_flash_encrypt_init`) are wrapped by `firmware/bootloader_components/pqcard_sb_guard`, and `firmware/sdkconfig.lockdown` sets `CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y` so ESP-IDF app startup (`esp_efuse_startup.c`) never burns `ENABLE_SECURITY_DOWNLOAD` autonomously. All eFuse writes are performed explicitly by the host in one verified ROM download session via `pqcard lockdown --confirm`.
+- **Host-controlled initial provisioning**. Bootloader guards suppress ESP-IDF's automatic Secure Boot and flash-encryption provisioning. The lockdown configuration also suppresses ESP-IDF's automatic Secure Download Mode activation. The host provisions fresh boards with `pqcard lockdown --confirm`.
 - **Compile-time flavor isolation**: `soft` builds reject `CONFIG_SECURE_BOOT` and `CONFIG_SECURE_FLASH_ENC_ENABLED` at compile time (`firmware/sdk-efuse.patch`), and all builds refuse `CONFIG_SPIRAM` so private key material never touches external SPI RAM.
 - **Unprovisioned silicon refusal**: A `lockdown` build refuses to boot (`otp_platform_init()` returns `ESP_ERR_INVALID_STATE`) if `BLOCK_KEY3` is not provisioned with `HMAC_UP` and read/write/purpose protection.
 
@@ -106,7 +106,7 @@ After reboot, `pqcard status` reads `DIS_DOWNLOAD_MODE` from the device over CCI
 
 ## 5. `DIS_DOWNLOAD_MODE` Policy and Board Replacement
 
-`DIS_DOWNLOAD_MODE=1` is irreversible and permanently disables ROM download, including UART0 flashing and recovery on boards that expose those pins. Authenticated CCID OTA is the only supported firmware update path after lockdown. Devices provisioned under the previous policy may still have UART0 Secure Download Mode. An OTA update does not burn eFuses.
+`DIS_DOWNLOAD_MODE=1` is irreversible and permanently disables ROM download, including UART0 flashing and recovery on boards that expose those pins. Authenticated CCID OTA is the only supported firmware update path after lockdown. On cards provisioned under the earlier policy, the updated lockdown firmware sets this fuse after confirming the OTA image and checking that Secure Boot and release flash encryption are active. Verify the migration with `pqcard status`.
 
 ### Brick risk and replacement procedure
 

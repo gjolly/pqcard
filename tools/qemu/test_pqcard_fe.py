@@ -33,6 +33,7 @@ efuse.bin, and Linux KVM USB/IP CCID:
 
   Host-side Flash & Security Verification (using Scenario A flash + efuse):
     - Holding BOOT at reset reaches the ROM's download-disabled check.
+    - An OTA boot on a legacy fuse state confirms the image before disabling ROM download.
     7. Raw flash inspection proves bootloader (0x1000), partition-table
        (0x10000), ota_0 (0x20000), ota_1 (0x300000), and part0 (0x200000)
        are ciphertext on flash (no plaintext ESP/partition magics, no
@@ -595,7 +596,7 @@ def check_qemu_uart(
     expected_substrings: tuple[str, ...],
     timeout: float = 20.0,
     boot_button: bool = False,
-) -> None:
+) -> Path:
     """Boot QEMU headless with persistent efuse.bin and assert UART matches."""
     uart_log = out_dir / f"uart-{label}.log"
     efuse_copy = out_dir / f"efuse-{label}.bin"
@@ -651,6 +652,52 @@ def check_qemu_uart(
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+    return efuse_copy
+
+
+def check_legacy_rom_download_migration(
+    out_dir: Path,
+    flash_img: Path,
+    efuse_bin: Path,
+    qemu_build: Path,
+    flash_key: Path,
+) -> None:
+    # QEMU stores BLOCK0 at the start of the eFuse image. Restore the old
+    # DIS_DOWNLOAD_MODE (bit 128) and ENABLE_SECURITY_DOWNLOAD (bit 133) values.
+    legacy = bytearray(efuse_bin.read_bytes())
+    legacy[16] = (legacy[16] & ~0x01) | 0x20
+    legacy_efuse = out_dir / "efuse-legacy-rom-download.bin"
+    legacy_efuse.write_bytes(legacy)
+
+    # Make the already signed OTA image boot as a new candidate. The OTA
+    # selection record's CRC covers its sequence number, which stays intact.
+    flash = bytearray(flash_img.read_bytes())
+    ota_slice = slice(export.OTADATA_OFFSET, export.OTADATA_OFFSET + export.OTADATA_SIZE)
+    encrypted = out_dir / "migration-otadata.enc.bin"
+    plain = out_dir / "migration-otadata.bin"
+    encrypted.write_bytes(flash[ota_slice])
+    update.decrypt_flash_data_xts_aes256(encrypted, flash_key, export.OTADATA_OFFSET, plain)
+    ota = bytearray(plain.read_bytes())
+    confirmed = [offset for offset in (24, 0x1000 + 24) if ota[offset : offset + 4] == b"\x02\0\0\0"]
+    assert len(confirmed) == 1, "expected exactly one confirmed OTA record after crash rollback"
+    offset = confirmed[0]
+    ota[offset : offset + 4] = b"\0" * 4
+    plain.write_bytes(ota)
+    encrypted.unlink()
+    update.encrypt_flash_data_xts_aes256(plain, flash_key, export.OTADATA_OFFSET, encrypted)
+    flash[ota_slice] = encrypted.read_bytes()
+    migration_flash = out_dir / "rom-download-migration-flash.bin"
+    migration_flash.write_bytes(flash)
+
+    label = "legacy_rom_download_migration"
+    migrated = "PQCARD ROM download migration set DIS_DOWNLOAD_MODE=1"
+    migrated_efuse = check_qemu_uart(
+        out_dir, migration_flash, legacy_efuse, qemu_build, label=label, expected_substrings=(migrated,)
+    )
+    log = (out_dir / f"uart-{label}.log").read_text(encoding="utf-8", errors="replace")
+    assert log.index("PQCARD OTA self-test passed: confirmed slot") < log.index(migrated)
+    legacy[16] |= 0x01
+    assert migrated_efuse.read_bytes() == legacy, "migration changed eFuses besides DIS_DOWNLOAD_MODE"
 
 
 def _prepare_signed_artifacts(
@@ -848,6 +895,9 @@ def main() -> int:
         label="rom_download_disabled",
         expected_substrings=("Download boot modes disabled via efuse",),
         boot_button=True,
+    )
+    check_legacy_rom_download_migration(
+        session_a.out, flash_a, efuse_a, qemu_build, owner_bundle.flash_encryption_key
     )
 
     # Step 7: Raw flash ciphertext inspection

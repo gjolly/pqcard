@@ -23,6 +23,7 @@ def _make_espefuse_json(
     crypt_cnt: int = 0,
     sb_en: bool = False,
     sdm_en: bool = False,
+    download_mode_writeable: bool = True,
     sb_revoke: tuple[bool, bool, bool] = (False, False, False),
     block_overrides: dict[int, dict[str, object]] | None = None,
 ) -> dict[str, object]:
@@ -46,6 +47,7 @@ def _make_espefuse_json(
             "value": sdm_en,
             "raw_value": "0x1" if sdm_en else "0x0",
         },
+        "DIS_DOWNLOAD_MODE": {"raw_value": "0x0", "writeable": download_mode_writeable},
         "HARD_DIS_JTAG": {"value": False, "raw_value": "0x0"},
         "SOFT_DIS_JTAG": {"value": False, "raw_value": "0x0"},
         "SECURE_BOOT_KEY_REVOKE0": {
@@ -142,6 +144,7 @@ class _FakeRunner:
         self.burned_keys: dict[str, tuple[bytes, str]] = {}
         self.flashed_bytes: dict[int, bytes] = {}
         self.burned = False
+        self.lose_rom_during_activation = False
 
     def __call__(self, cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
         argv = list(cmd)
@@ -170,6 +173,14 @@ class _FakeRunner:
             "burn-key-digest" in argv or "burn-efuse" in argv
         ):
             self.burned = True
+            if self.lose_rom_during_activation and "DIS_DOWNLOAD_MODE" in argv:
+                error = subprocess.CalledProcessError(
+                    1,
+                    argv,
+                    output="DIS_DOWNLOAD_MODE -> 1\nBurn postponed eFuses from BLOCK0.\n",
+                    stderr="in reconnect_chip\nTimeoutError: Connection timed out\n",
+                )
+                raise ValueError("espefuse failed during readback") from error
             return subprocess.CompletedProcess(
                 argv, 0, stdout="Successful.\n", stderr=""
             )
@@ -195,7 +206,9 @@ def _noop_wait(port: str) -> None:
     del port
 
 
-def _fake_locked_ccid_status(*, crypt_cnt: int = 7) -> bringup.StatusInfo:
+def _fake_locked_ccid_status(
+    *, crypt_cnt: int = 7, sec_flags: int = 0x3D
+) -> bringup.StatusInfo:
     raw = bytes(
         [
             1,
@@ -218,7 +231,7 @@ def _fake_locked_ccid_status(*, crypt_cnt: int = 7) -> bringup.StatusInfo:
             0x07,
             crypt_cnt,  # SPI_BOOT_CRYPT_CNT=7
             0x61,  # digest0 present (0x01), revoke1 (0x20), revoke2 (0x40)
-            0x0F,  # sb_en | sdm_en | hard_jtag | soft_jtag
+            sec_flags,
             0,
         ]
     )
@@ -232,7 +245,10 @@ def _create_fake_build_dir(base: Path, *, with_lockdown_sdkconfig: bool = True) 
     (build_dir / "bootloader/bootloader.bin").write_bytes(b"\xe9" + b"\x11" * 4095)
     (build_dir / "partition_table/partition-table.bin").write_bytes(b"\xaa\x50" * 160)
     (build_dir / "ota_data_initial.bin").write_bytes(b"\xff" * 0x2000)
-    (build_dir / "pico_openpgp.bin").write_bytes(b"\xe9" + b"\x22" * 8191)
+    app = bytearray(b"\xe9" + b"\x22" * 8191)
+    descriptor = b"PQCARD DIS_DOWNLOAD_MODE status\0"
+    app[288 : 288 + len(descriptor)] = descriptor
+    (build_dir / "pico_openpgp.bin").write_bytes(app)
     (build_dir / "flash_args").write_text(
         "--flash_mode dio --flash_size 4MB --flash_freq 80m\n"
         "0x1000 bootloader/bootloader.bin\n"
@@ -286,7 +302,7 @@ class LockdownTests(TypedTestCase):
             self.assertIn("SPI_BOOT_CRYPT_CNT=7", plan_text)
             self.assertIn("SECURE_BOOT_EN=1", plan_text)
             self.assertIn("0x200000", plan_text)
-            self.assertIn("DIS_DOWNLOAD_MODE is NOT burned", plan_text)
+            self.assertIn("DIS_DOWNLOAD_MODE=1", plan_text)
 
     def test_confirm_requires_serial_and_typed_phrase(self) -> None:
         mac = "aa:bb:cc:dd:ee:02"
@@ -345,6 +361,7 @@ class LockdownTests(TypedTestCase):
                 _make_espefuse_json(mac=mac),
                 post_summary=_post_digest_summary(mac),
             )
+            runner.lose_rom_during_activation = True
 
             result = lockdown.execute_lockdown(
                 keys_path=bundle.directory,
@@ -394,7 +411,7 @@ class LockdownTests(TypedTestCase):
             self.assertIn("write-flash", cmds[5][1])
             self.assertIn("no-reset", cmds[5][1])
 
-            # Verify final atomic batch burns all required bits and NEVER DIS_DOWNLOAD_MODE.
+            # Verify that ROM download is disabled only in the final batch.
             final_cmd = runner.calls[6]
             self.assertEqual(final_cmd[0], "espefuse")
             for required_fuse in (
@@ -405,7 +422,7 @@ class LockdownTests(TypedTestCase):
                 "DIS_DOWNLOAD_MANUAL_ENCRYPT",
                 "HARD_DIS_JTAG",
                 "SOFT_DIS_JTAG",
-                "ENABLE_SECURITY_DOWNLOAD",
+                "DIS_DOWNLOAD_MODE",
                 "SPI_BOOT_CRYPT_CNT",
                 "7",
                 "SECURE_BOOT_EN",
@@ -413,7 +430,11 @@ class LockdownTests(TypedTestCase):
                 "RD_DIS",
             ):
                 self.assertIn(required_fuse, final_cmd)
-            self.assertNotIn("DIS_DOWNLOAD_MODE", final_cmd)
+            self.assertEqual(final_cmd[final_cmd.index("DIS_DOWNLOAD_MODE") + 1], "1")
+            self.assertNotIn("ENABLE_SECURITY_DOWNLOAD", final_cmd)
+            self.assertTrue(
+                all("DIS_DOWNLOAD_MODE" not in cmd for cmd in runner.calls[:6])
+            )
 
             # Verify all 4 flashed images are pre-encrypted and decrypt to valid signed/expected images.
             self.assertEqual(
@@ -512,6 +533,9 @@ class LockdownTests(TypedTestCase):
                     },
                 ),
             ]
+            bad_cases.append(
+                _make_espefuse_json(mac=mac, download_mode_writeable=False)
+            )
             for summary_json in bad_cases:
                 runner = _FakeRunner(summary_json)
                 with self.assertRaises(ValueError):
@@ -539,6 +563,28 @@ class LockdownTests(TypedTestCase):
         bad_status = _fake_locked_ccid_status(crypt_cnt=0)
         with self.assertRaises(ValueError):
             lockdown.verify_post_lockdown_ccid_status(bad_status)
+
+    def test_rejects_firmware_without_rom_download_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build_dir = _create_fake_build_dir(Path(tmp))
+            (build_dir / "pico_openpgp.bin").write_bytes(b"\xe9" + b"\x22" * 8191)
+            with self.assertRaisesRegex(ValueError, "must report DIS_DOWNLOAD_MODE"):
+                lockdown.resolve_flash_spec(build_dir=build_dir)
+
+    def test_post_ccid_status_verification_checks_rom_download(self) -> None:
+        status = _fake_locked_ccid_status(sec_flags=0x2D)
+        self.assertIn("DIS_DOWNLOAD_MODE=0", bringup.format_status(status))
+        with self.assertRaisesRegex(ValueError, "expected DIS_DOWNLOAD_MODE=1"):
+            lockdown.verify_post_lockdown_ccid_status(status)
+
+        status = _fake_locked_ccid_status()
+        self.assertIn("DIS_DOWNLOAD_MODE=1", bringup.format_status(status))
+        lockdown.verify_post_lockdown_ccid_status(status)
+
+        legacy = _fake_locked_ccid_status(sec_flags=0x0D)
+        self.assertNotIn("DIS_DOWNLOAD_MODE=", bringup.format_status(legacy))
+        with self.assertRaisesRegex(ValueError, "expected DIS_DOWNLOAD_MODE=1"):
+            lockdown.verify_post_lockdown_ccid_status(legacy)
 
 
 if __name__ == "__main__":

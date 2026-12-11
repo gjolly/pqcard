@@ -35,7 +35,7 @@ PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified
 
 ### Layer 2 — RSA-3072 Secure Boot v2 (`BLOCK_KEY0`, `SECURE_BOOT_DIGEST0`)
 
-- **Mechanism:** `BLOCK_KEY0` stores the SHA-256 digest of the owner's per-device RSA-3072 public key (`secure_boot_signing_key.pem`, write-protected and readable). Unused digest slots 1 and 2 are permanently revoked (`SECURE_BOOT_KEY_REVOKE1=1`, `SECURE_BOOT_KEY_REVOKE2=1`). The atomic activation batch burns `SECURE_BOOT_EN=1`, `DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`, `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`, `ENABLE_SECURITY_DOWNLOAD=1`, and write-protects `RD_DIS`.
+- **Mechanism:** `BLOCK_KEY0` stores the SHA-256 digest of the owner's per-device RSA-3072 public key (`secure_boot_signing_key.pem`, write-protected and readable). Unused digest slots 1 and 2 are permanently revoked (`SECURE_BOOT_KEY_REVOKE1=1`, `SECURE_BOOT_KEY_REVOKE2=1`). The final activation batch enables Secure Boot, disables ROM download and JTAG, and write-protects `RD_DIS`.
 - **Claims:**
   - Hardware root of trust: the ESP32-S2 ROM verifies the second-stage bootloader, and the bootloader + `esp_ota_end()` verify app images against the immutable `BLOCK_KEY0` digest. Unsigned or wrong-key images cannot boot or be activated via OTA.
   - JTAG debugging and `espefuse` / flash-readback stub commands are permanently disabled.
@@ -63,7 +63,7 @@ PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified
   3. **RSA-3072 Secure Boot v2 image signature** (`secure_boot_signing_key.pem`) + SHA-256 digest match verified by `esp_ota_end()` at `END` (`0x6A80` on failure) before updating `otadata`.
 - **Trust boundary:**
   - Over USB CCID, an attacker must compromise **PW3 + ML-DSA-87 + RSA-3072** to install firmware.
-  - Over UART0 Secure Download Mode (`ENABLE_SECURITY_DOWNLOAD=1`, `DIS_DOWNLOAD_MODE` not burned), the ESP32-S2 ROM bypasses application-level PW3 and ML-DSA-87 checks, but still enforces **RSA-3072** (Secure Boot v2) and **XTS-AES-256** (Flash Encryption, requiring pre-encrypted `pqcard export --encrypt` artifacts).
+  - Lockdown permanently disables ROM flashing on USB and UART0 with `DIS_DOWNLOAD_MODE=1`.
   - Power loss mid-stream leaves the running slot untouched; a broken or crashing image automatically rolls back to the previous confirmed slot via `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and `pqc_update_self_test_and_confirm()`.
 
 ---
@@ -71,7 +71,7 @@ PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified
 ## 3. Container Encryption and Firmware-Enforced Non-Exportability
 
 - **Firmware-enforced, not hardware-isolated:** The ESP32-S2 does not have isolated hardware key slots for ML-DSA, EdDSA, or ECDSA. Private keys are encrypted at rest in `part0` under the `HMAC_UP`-derived storage root + PIN-wrapped DEK, and decrypted into CPU RAM during signing. Non-exportability is enforced by the signed PQCARD firmware (no export APDU exists).
-- **BYOK owner-extraction tradeoff:** Anyone who holds the device's `secure_boot_signing_key.pem` and has an update path (CCID OTA with `update_signing_key.pem` + `PW3`, or UART0 with `flash_encryption_key.bin`) can sign and flash a modified firmware that returns decrypted private keys once the PIN is entered, or dumps `_otp_key_1` to brute-force the PIN offline without retry limits.
+- **BYOK owner-extraction tradeoff:** Anyone who holds the device's `secure_boot_signing_key.pem`, `update_signing_key.pem`, and `PW3` can install modified firmware over CCID that returns decrypted private keys once the PIN is entered, or dumps `_otp_key_1` to brute-force the PIN offline without retry limits.
 - **Freezing firmware:** Treat `pqcard-keys-<SERIAL>.tar.age` with the same confidentiality as your private keys. Destroying `secure_boot_signing_key.pem` after lockdown is the only way to prevent even the owner from signing extracting firmware later — at the cost of permanently preventing all future firmware updates.
 
 ---
@@ -83,40 +83,34 @@ PQCARD runs on an ESP32-S2 microcontroller (general-purpose MCU, not a certified
 | eFuse / Key | Purpose & Protection | Rotatable? | Loss Consequence |
 | --- | --- | --- | --- |
 | `BLOCK_KEY0` (`secure_boot_signing_key.pem`) | `SECURE_BOOT_DIGEST0` (wr/purpose protected, readable; slots 1 & 2 revoked) | **No** | Permanently freezes the device to its currently installed firmware. Existing SSH keys and `keygen` continue working. |
-| `BLOCK_KEY1` + `BLOCK_KEY2` (`flash_encryption_key.bin`) | `XTS_AES_256_KEY_1` + `XTS_AES_256_KEY_2` (rd/wr/purpose protected) | **No** | Routine CCID OTA (`pqcard update`) still works; offline UART0 pre-encrypted recovery (`pqcard export --encrypt`) is no longer possible. |
+| `BLOCK_KEY1` + `BLOCK_KEY2` (`flash_encryption_key.bin`) | `XTS_AES_256_KEY_1` + `XTS_AES_256_KEY_2` (rd/wr/purpose protected) | **No** | Prevents offline encryption and decryption of raw flash artifacts. |
 | `BLOCK_KEY3` (on-chip random) | `HMAC_UP` (`OPENPGP_HMAC_KEY_ID=3`, rd/wr/purpose protected, never exported) | **No** | Chip-bound; destroying the chip destroys on-card keys. |
 | `part0` FID `0x1028` (`update_signing_key.pem`) | ML-DSA-87 CCID OTA manifest public key | **Yes** (`pqcard update-key rotate`, requires PW3 + old key) | Prevents authorizing CCID OTA updates (`pqcard update`). |
 | `BLOCK_KEY4`, `BLOCK_KEY5` | Unused | — | Reserved. |
 
 ### Atomic activation eFuses
 
-After flashing the signed and pre-encrypted firmware artifacts, `pqcard lockdown --confirm` burns all activation fuses in a single `espefuse` batch:
+After flashing and verifying the signed and pre-encrypted firmware artifacts, `pqcard lockdown --confirm` submits the final `espefuse` batch:
 
 - `DIS_BOOT_REMAP=1`, `DIS_LEGACY_SPI_BOOT=1`
 - `DIS_DOWNLOAD_ICACHE=1`, `DIS_DOWNLOAD_DCACHE=1`, `DIS_DOWNLOAD_MANUAL_ENCRYPT=1`
 - `HARD_DIS_JTAG=1`, `SOFT_DIS_JTAG=1`
-- `ENABLE_SECURITY_DOWNLOAD=1`
+- `DIS_DOWNLOAD_MODE=1`
 - `SPI_BOOT_CRYPT_CNT=7`
 - `SECURE_BOOT_EN=1`
 - `WR_DIS_RD_DIS=1` (`write-protect-efuse RD_DIS`)
 
-`DIS_DOWNLOAD_MODE` is intentionally **not** burned.
+After reboot, `pqcard status` reads `DIS_DOWNLOAD_MODE` from the device over CCID.
 
 ---
 
 ## 5. `DIS_DOWNLOAD_MODE` Policy and Board Replacement
 
-`ENABLE_SECURITY_DOWNLOAD=1` (Secure Download Mode) disables the ROM flasher stub, `espefuse`, SRAM/register reads and writes, and arbitrary code execution in ROM download mode, while still permitting `esptool --no-stub write-flash` over UART0. By contrast, `DIS_DOWNLOAD_MODE=1` permanently disables ROM download mode altogether — removing last-resort UART0 recovery on boards that expose UART0.
-
-| Target | Policy | Rationale |
-| --- | --- | --- |
-| **Default `pqcard lockdown`** | **Do NOT burn `DIS_DOWNLOAD_MODE`** | `ENABLE_SECURITY_DOWNLOAD=1` + `SECURE_BOOT_EN=1` + `SPI_BOOT_CRYPT_CNT=7` + JTAG disable is the standard lockdown baseline. |
-| **LOLIN S2 Mini** | **Unburned by default** | `SECURE_BOOT_EN=1` already permanently disables the ESP32-S2 ROM USB-OTG download stack, and the S2 Mini does not route UART0 (`GPIO43`/`GPIO44`) to its castellated pads. Even with microsoldering, an attacker still needs both the owner's RSA-3072 key and XTS-AES-256 key to flash bootable code. |
-| **Boards with exposed UART0** | **Unburned for recovery/dev/CI; optional manual opt-in for deployed units** | Preserves `esptool --no-stub` UART0 recovery (`pqcard export --encrypt`) if both OTA slots ever become unbootable. |
+`DIS_DOWNLOAD_MODE=1` is irreversible and permanently disables ROM download, including UART0 flashing and recovery on boards that expose those pins. Authenticated CCID OTA is the only supported firmware update path after lockdown. Devices provisioned under the previous policy may still have UART0 Secure Download Mode. An OTA update does not burn eFuses.
 
 ### Brick risk and replacement procedure
 
-If the bootloader or both `ota_0`/`ota_1` slots ever become unbootable on a LOLIN S2 Mini after lockdown (or on any board with `DIS_DOWNLOAD_MODE=1`), the board cannot be reflashed and its chip-bound `BLOCK_KEY3` (`HMAC_UP`) keys are permanently lost:
+If the bootloader or both `ota_0`/`ota_1` slots become unbootable after lockdown, replace the board. Its chip-bound `BLOCK_KEY3` (`HMAC_UP`) keys are permanently lost:
 
 1. Always maintain a second enrolled PQCARD (or an offline recovery SSH key) in `authorized_keys` / GitHub before relying on a single card.
 2. Revoke the lost or bricked card's SSH public keys from all hosts and forges.
@@ -131,7 +125,6 @@ If the bootloader or both `ota_0`/`ota_1` slots ever become unbootable on a LOLI
 - **No physical tamper or side-channel hardening:** The ESP32-S2 lacks active tamper meshes and certified countermeasures against power/EM side-channel or fault-injection attacks.
 - **No factory reset beyond `pqcard reset`:** `pqcard reset` (PW3-gated) deletes all occupied SSH key slots (`0..7`) while preserving PINs and the ML-DSA-87 update key. On handover, a previous owner who retained `secure_boot_signing_key.pem` could still sign firmware for that chip.
 - **Compromised running firmware:** If a vulnerability in running firmware yields arbitrary code execution, an attacker can call `esp_hmac_calculate(3, ...)` and read decrypted `part0` through the cache.
-- **No-UART recovery caveat on LOLIN S2 Mini:** Once `SECURE_BOOT_EN=1` disables ROM USB download, a board without exposed UART0 pads cannot be recovered via `esptool` if both OTA slots ever become unbootable (mitigated by A/B slots, `esp_ota_end()` verification, and automatic crash rollback; treat the ~$4 board as replaceable and keep SSH keys backed up or re-enrollable).
 
 ---
 

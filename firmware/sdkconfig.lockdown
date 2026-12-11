@@ -12,10 +12,10 @@
 #   esp_flash_encrypt_init) are guarded by bootloader_components/pqcard_sb_guard.
 # - CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y prevents ESP-IDF's app startup
 #   (esp_efuse_startup.c) from auto-burning ENABLE_SECURITY_DOWNLOAD at boot;
-#   all security eFuses (ENABLE_SECURITY_DOWNLOAD, SPI_BOOT_CRYPT_CNT=7,
+#   all security activation eFuses (DIS_DOWNLOAD_MODE, SPI_BOOT_CRYPT_CNT=7,
 #   SECURE_BOOT_EN, HARD_DIS_JTAG, SOFT_DIS_JTAG, DIS_DOWNLOAD_MANUAL_ENCRYPT,
 #   DIS_DOWNLOAD_ICACHE/DCACHE, DIS_BOOT_REMAP, DIS_LEGACY_SPI_BOOT, and
-#   WR_DIS_RD_DIS) are burned explicitly in one atomic host batch by
+#   WR_DIS_RD_DIS) are burned explicitly in the final host batch by
 #   `pqcard lockdown --confirm`.
 CONFIG_SECURE_BOOT=y
 CONFIG_SECURE_BOOT_V2_ENABLED=y

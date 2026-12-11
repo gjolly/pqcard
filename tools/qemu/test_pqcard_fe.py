@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """End-to-end ESP32-S2 QEMU validation for unified FE + SBv2 lockdown (FE-05).
 
-Exercises the complete unified all-or-nothing lockdown lifecycle (HMAC +
+Exercises the complete unified lockdown lifecycle (HMAC +
 Secure Boot v2 + Release XTS-AES-256 Flash Encryption) against real compiled
 PQCARD_LOCKDOWN=1 ESP32-S2 firmware, real ESP32-S2 ROM, persistent 4 KB
 efuse.bin, and Linux KVM USB/IP CCID:
 
   Scenario A — Virgin board:
-    1. `pqcard lockdown --plan` + `--confirm` (single all-or-nothing step)
+    1. `pqcard lockdown --plan` + `--confirm`
        with lockdown v1 (0.6.0): burns BLOCK_KEY3/1/2, BLOCK_KEY0 + revokes
        slots 1 & 2, erases part0, signs + XTS-AES-256 pre-encrypts and flashes
-       all 4 artifacts, burns atomic activation batch (SPI_BOOT_CRYPT_CNT=7,
-       SECURE_BOOT_EN=1, ENABLE_SECURITY_DOWNLOAD=1, HARD/SOFT_DIS_JTAG=1,
+       all 4 artifacts, burns the final activation batch (SPI_BOOT_CRYPT_CNT=7,
+       SECURE_BOOT_EN=1, DIS_DOWNLOAD_MODE=1, HARD/SOFT_DIS_JTAG=1,
        DIS_DOWNLOAD_MANUAL_ENCRYPT=1, DIS_DOWNLOAD_ICACHE/DCACHE=1,
-       DIS_BOOT_REMAP=1, DIS_LEGACY_SPI_BOOT=1, WR_DIS_RD_DIS=1; never
-       DIS_DOWNLOAD_MODE).
+       DIS_BOOT_REMAP=1, DIS_LEGACY_SPI_BOOT=1, WR_DIS_RD_DIS=1).
     2. Post-reboot `pqcard status` verifies `build=lockdown hmac_key_id=3`,
        `crypt_cnt=7(enabled)`, `secure_boot=enabled`,
-       `digests=0:present,1:revoked,2:revoked`, `secure_download=enabled`,
+       `digests=0:present,1:revoked,2:revoked`, `DIS_DOWNLOAD_MODE=1`,
        `jtag=hard+soft-disabled`.
     3. SSH keygen (slot 0), ECDSA P-521 import (slot 1), PW1 change,
        BOOT-approved sign & verify, and reboot persistence on encrypted part0.
@@ -33,6 +32,7 @@ efuse.bin, and Linux KVM USB/IP CCID:
        SSH signing survival.
 
   Host-side Flash & Security Verification (using Scenario A flash + efuse):
+    - Holding BOOT at reset reaches the ROM's download-disabled check.
     7. Raw flash inspection proves bootloader (0x1000), partition-table
        (0x10000), ota_0 (0x20000), ota_1 (0x300000), and part0 (0x200000)
        are ciphertext on flash (no plaintext ESP/partition magics, no
@@ -222,6 +222,23 @@ exit_rom_to_ccid() {
   start_pcscd "$log"
 }
 
+confirm_lockdown() {
+  local pcscd_log="$1"
+  local log=/work/lockdown-confirm.log
+  pqcard lockdown --keys /work/owner-keys --port /dev/ttyACM0 --build-dir /work/fe-v1-build \
+    --confirm --serial 00:00:00:00:00:00 \
+    --confirm-phrase "LOCKDOWN 00:00:00:00:00:00" > "$log" 2>&1 &
+  local pid=$!
+  while kill -0 "$pid" 2>/dev/null && ! grep -qs "Press the RST button" "$log"; do
+    sleep 0.25
+  done
+  if grep -q "Press the RST button" "$log"; then
+    exit_rom_to_ccid "$pcscd_log"
+  fi
+  wait "$pid" || { cat "$log"; return 1; }
+  cat "$log"
+}
+
 sign_and_verify() {
   local pub_file="$1"
   local identity="$2"
@@ -336,16 +353,13 @@ printf '%s\n' "$PLAN_OUT" | grep -q "BLOCK_KEY3"
 printf '%s\n' "$PLAN_OUT" | grep -q "BLOCK_KEY0"
 printf '%s\n' "$PLAN_OUT" | grep -q "SPI_BOOT_CRYPT_CNT=7"
 printf '%s\n' "$PLAN_OUT" | grep -q "SECURE_BOOT_EN=1"
-printf '%s\n' "$PLAN_OUT" | grep -q "DIS_DOWNLOAD_MODE is NOT burned"
+printf '%s\n' "$PLAN_OUT" | grep -q "DIS_DOWNLOAD_MODE=1"
 sleep 1.5
 for i in $(seq 1 60); do [ -e /dev/ttyACM0 ] && break; sleep 0.25; done
 
-pqcard lockdown --keys /work/owner-keys --port /dev/ttyACM0 --build-dir /work/fe-v1-build \
-  --confirm --serial 00:00:00:00:00:00 \
-  --confirm-phrase "LOCKDOWN 00:00:00:00:00:00" --no-ccid-verify
-exit_rom_to_ccid /work/pcscd-a1.log
+confirm_lockdown /work/pcscd-a1.log
 
-echo "=== 2. Verify post-lockdown CCID status (FE + SBv2 + HMAC + SDM + JTAG) ==="
+echo "=== 2. Verify post-lockdown CCID status (FE + SBv2 + HMAC + ROM download + JTAG) ==="
 ST="$(pqcard --reader "$READER" status)"
 printf '%s\n' "$ST"
 printf '%s\n' "$ST" | grep -q "build=lockdown hmac_key_id=3"
@@ -354,7 +368,8 @@ printf '%s\n' "$ST" | grep -q "fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) f
 printf '%s\n' "$ST" | grep -q "crypt_cnt=7(enabled)"
 printf '%s\n' "$ST" | grep -q "secure_boot=enabled"
 printf '%s\n' "$ST" | grep -q "digests=0:present,1:revoked,2:revoked"
-printf '%s\n' "$ST" | grep -q "secure_download=enabled jtag=hard+soft-disabled"
+printf '%s\n' "$ST" | grep -q "secure_download=disabled jtag=hard+soft-disabled"
+printf '%s\n' "$ST" | grep -qx "DIS_DOWNLOAD_MODE=1"
 echo "PASS_FE_LOCKDOWN_STATUS: unified FE + SBv2 + HMAC status verified"
 
 echo "=== 3. Encrypted part0: keygen, import, PIN change, BOOT sign, reboot persistence ==="
@@ -548,10 +563,7 @@ sleep 1.5
 for i in $(seq 1 60); do [ -e /dev/ttyACM0 ] && break; sleep 0.25; done
 
 # Execute unified lockdown on the already-Phase-1-locked board.
-pqcard lockdown --keys /work/owner-keys --port /dev/ttyACM0 --build-dir /work/fe-v1-build \
-  --confirm --serial 00:00:00:00:00:00 \
-  --confirm-phrase "LOCKDOWN 00:00:00:00:00:00" --no-ccid-verify
-exit_rom_to_ccid /work/pcscd-b1.log
+confirm_lockdown /work/pcscd-b1.log
 
 ST_B="$(pqcard --reader "$READER" status)"
 printf '%s\n' "$ST_B"
@@ -559,7 +571,8 @@ printf '%s\n' "$ST_B" | grep -q "build=lockdown hmac_key_id=3"
 printf '%s\n' "$ST_B" | grep -q "crypt_cnt=7(enabled)"
 printf '%s\n' "$ST_B" | grep -q "secure_boot=enabled"
 printf '%s\n' "$ST_B" | grep -q "digests=0:present,1:revoked,2:revoked"
-printf '%s\n' "$ST_B" | grep -q "secure_download=enabled jtag=hard+soft-disabled"
+printf '%s\n' "$ST_B" | grep -q "secure_download=disabled jtag=hard+soft-disabled"
+printf '%s\n' "$ST_B" | grep -qx "DIS_DOWNLOAD_MODE=1"
 
 # Verify encrypted part0 works cleanly after part0 wipe.
 run_no_tty pqcard --reader "$READER" keygen --slot 0 --alg ssh-mldsa44-ed25519 --comment fe-phase1-upgrade
@@ -581,6 +594,7 @@ def check_qemu_uart(
     label: str,
     expected_substrings: tuple[str, ...],
     timeout: float = 20.0,
+    boot_button: bool = False,
 ) -> None:
     """Boot QEMU headless with persistent efuse.bin and assert UART matches."""
     uart_log = out_dir / f"uart-{label}.log"
@@ -590,7 +604,7 @@ def check_qemu_uart(
     cmd = [
         str(qemu_build / "qemu-system-xtensa"),
         "-M",
-        "esp32s2,boot-button=off",
+        f"esp32s2,boot-button={'on' if boot_button else 'off'}",
         "-L",
         str(rom_dir),
         "-drive",
@@ -825,6 +839,16 @@ def main() -> int:
             return rc or 1
     finally:
         session_a.close()
+
+    check_qemu_uart(
+        session_a.out,
+        flash_a,
+        efuse_a,
+        qemu_build,
+        label="rom_download_disabled",
+        expected_substrings=("Download boot modes disabled via efuse",),
+        boot_button=True,
+    )
 
     # Step 7: Raw flash ciphertext inspection
     _inspect_raw_encrypted_flash(session_a.out, flash_a, owner_bundle, args.v2_version)

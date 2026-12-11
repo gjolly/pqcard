@@ -196,7 +196,7 @@ Security state extension (14 bytes: 2-byte TLV header + 12-byte payload):
 | `9` | 1 | `fe2_prot` | Protection bits of `BLOCK_KEY2` |
 | `10` | 1 | `crypt_cnt` | 3-bit `SPI_BOOT_CRYPT_CNT` (`0` = off, `7` = Release FE enabled) |
 | `11` | 1 | `sb_digest_mask` | bits 0–2: digest 0–2 present; bits 4–6: digest 0–2 revoked |
-| `12` | 1 | `sec_flags` | bit 0: `SECURE_BOOT_EN`; bit 1: `ENABLE_SECURITY_DOWNLOAD`; bit 2: `HARD_DIS_JTAG`; bit 3: `SOFT_DIS_JTAG` |
+| `12` | 1 | `sec_flags` | bit 0: `SECURE_BOOT_EN`; bit 1: `ENABLE_SECURITY_DOWNLOAD`; bit 2: `HARD_DIS_JTAG`; bit 3: `SOFT_DIS_JTAG`; bit 4: `DIS_DOWNLOAD_MODE`; bit 5: firmware reports bit 4 (clear on older firmware) |
 | `13` | 1 | `reserved` | `0x00` |
 
 #### `PQC_LIST` (`0x71`) record layout

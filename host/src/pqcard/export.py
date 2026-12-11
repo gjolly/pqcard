@@ -5,7 +5,7 @@ images, the partition table, initial ``otadata``, a ready-to-use ``flash_args``
 file, and a ``README.txt`` with exact ``esptool`` and ``espsecure`` commands.
 When ``--encrypt`` is set, all four flash artifacts are also pre-encrypted with
 the bundle's 64-byte XTS-AES-256 ``flash_encryption_key.bin`` and verified via
-round-trip decryption for offline UART0 Secure Download Mode recovery.
+round-trip decryption for offline use.
 No device interaction is required.
 """
 
@@ -65,10 +65,8 @@ def _export_readme(bundle: keys.KeyBundle, *, encrypted: bool) -> str:
             "/tmp/app.bin\n\n"
         )
         usb_section = (
-            "Note: These artifacts are pre-encrypted for a locked-down device with\n"
-            "SPI_BOOT_CRYPT_CNT=7 and SECURE_BOOT_EN=1. Flash only over UART0\n"
-            "Secure Download Mode (--no-stub) or onto a device with the matching\n"
-            "XTS-AES-256 key burned in BLOCK_KEY1/BLOCK_KEY2.\n\n"
+            "These artifacts require SPI_BOOT_CRYPT_CNT=7 and the matching\n"
+            "XTS-AES-256 key in BLOCK_KEY1/BLOCK_KEY2.\n\n"
         )
     else:
         fe_line = "Flash encrypt : OFF (plaintext signed images; pass --encrypt for XTS-AES-256)\n\n"
@@ -94,8 +92,10 @@ def _export_readme(bundle: keys.KeyBundle, *, encrypted: bool) -> str:
         f"RSA pub SHA256: {bundle.metadata['secure_boot']['public_key_sha256']}\n"
         f"{fe_line}"
         f"{verify_section}"
-        "Flash Over UART0 (Secure Download Mode / --no-stub)\n"
-        "---------------------------------------------------\n"
+        "Flash Over UART0 (Legacy Secure Download Mode Only)\n"
+        "--------------------------------------------------\n"
+        "  This requires DIS_DOWNLOAD_MODE=0 and exposed UART0 pins. Current\n"
+        "  pqcard lockdown permanently disables USB and UART0 ROM flashing.\n"
         "  esptool --chip esp32s2 --port /dev/ttyUSB0 --no-stub "
         "write-flash @flash_args\n\n"
         f"{usb_section}"

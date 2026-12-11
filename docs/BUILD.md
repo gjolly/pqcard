@@ -67,7 +67,7 @@ esptool --chip esp32s2 --port /dev/ttyACM0 \
   --before no_reset --after no_reset read-flash 0 ALL ~/s2-mini-backup.bin
 ```
 
-To sign and flash your local build with your per-device key bundle (recommended), use `pqcard export` (add `--encrypt` for XTS-AES-256 pre-encrypted UART0 recovery on a locked-down board):
+To sign and flash your local build before lockdown with your per-device key bundle (recommended), use `pqcard export`:
 
 ```sh
 pqcard export --keys pqcard-keys-<SERIAL>.tar.age --build-dir pico-openpgp/build --out out-signed

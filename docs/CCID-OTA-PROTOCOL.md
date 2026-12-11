@@ -143,7 +143,7 @@ ESP32-S2 ROM Secure Boot v2 enforces RSA-3072 as the hardware boot root. PQCARD 
 | Corrupt image or flash write failure | `esp_ota_write` / `esp_ota_end` | `0x6400` / `0x6A80`; active slot unchanged | `TransferError` (`4`) or `ImageVerifyError` (`3`) | Retry with a valid signed image |
 | USB unplug / power loss during `DATA` | Bootloader + `otadata` | `otadata` untouched; next boot runs previous slot (`session=idle`) | `TransferError` (exit `4`) | Reconnect USB and re-run `pqcard update` |
 | Validly signed image crashes / hangs on boot | Second-stage bootloader | Never confirms `PENDING_VERIFY`; next reset rolls back to previous slot | `RollbackDetectedError` (exit `5`) | Fix firmware bug, rebuild, and retry |
-| Wrong-RSA-3072 app or bootloader in flash on reboot | SBv2 bootloader / ESP32-S2 ROM | Refuses boot (falls back to valid slot or halts) | — | Flash valid owner-signed image via CCID or UART0 |
+| Wrong-RSA-3072 app or bootloader in flash on reboot | SBv2 bootloader / ESP32-S2 ROM | Refuses boot (falls back to valid slot or halts) | — | Update via CCID from a valid slot or replace the board if it cannot boot |
 | Device does not re-enumerate within timeout | Host USB stack | May still be booting or pending power cycle | `ReconnectTimeoutError` (exit `6`) | Power-cycle USB and inspect `pqcard update-key status` |
 
 ---
@@ -151,6 +151,6 @@ ESP32-S2 ROM Secure Boot v2 enforces RSA-3072 as the hardware boot root. PQCARD 
 ## 5. Security Boundaries and Residual Risks
 
 - **Hardware boot root vs CCID gate**: ESP32-S2 ROM Secure Boot v2 enforces RSA-3072 only. ML-DSA-87 protects the application-level CCID update gate (requiring PW3 + ML-DSA-87 + RSA-3072 over USB CCID).
-- **Flash Encryption**: On locked-down devices (`SPI_BOOT_CRYPT_CNT=7`), `pqcard update` streams plaintext dual-signed images over CCID and `esp_ota_write()` encrypts them into the inactive OTA slot in hardware. Offline UART0 recovery requires pre-encrypted images (`pqcard export --encrypt`).
+- **Flash Encryption**: On locked-down devices (`SPI_BOOT_CRYPT_CNT=7`), `pqcard update` streams plaintext dual-signed images over CCID and `esp_ota_write()` encrypts them into the inactive OTA slot in hardware.
 - **No eFuse anti-rollback**: `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK` is intentionally disabled. While `BEGIN` enforces software `security_version >= PQCARD_SECURITY_VERSION`, an attacker with an update path and a previously dual-signed image of equal `security_version` can replay an older image.
-- **No-UART constraint on LOLIN S2 Mini**: Once `SECURE_BOOT_EN=1` disables ROM USB download, CCID A/B OTA is the only update path on boards that do not expose UART0 (`GPIO43`/`GPIO44`). See [SECURITY-ARCH.md](SECURITY-ARCH.md) for the full threat model and `DIS_DOWNLOAD_MODE` policy.
+- **ROM download**: Lockdown permanently disables USB and UART0 ROM flashing with `DIS_DOWNLOAD_MODE=1`. See [SECURITY-ARCH.md](SECURITY-ARCH.md) for the threat model and board replacement procedure.

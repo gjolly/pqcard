@@ -12,7 +12,7 @@ Verifies against real compiled ESP32-S2 firmware with persistent 4 KB efuse.bin:
   5. `pqcard lockdown --confirm` burns & protects BLOCK_KEY3 (HMAC_UP) and
      BLOCK_KEY1/BLOCK_KEY2 (XTS_AES_256_KEY_1/2) with CRYPT_CNT=0, wipes part0,
      and flashes the final PQCARD_LOCKDOWN=1 firmware.
-  6. `pqcard status` on lockdown firmware verifies HMAC/FE/CRYPT_CNT/SB/SDM/JTAG
+  6. `pqcard status` on lockdown firmware verifies HMAC/FE/CRYPT_CNT/SB/ROM download/JTAG
      state and `pqcard list` confirms part0 was wiped.
   7. `pqcard pin change`, `keygen`, `import`, `list`, `pubkey`, `pqcard-agent` +
      BOOT-approved SSH sign & verify, and reboot persistence under BLOCK_KEY3 HMAC_UP.
@@ -266,8 +266,15 @@ pqcard lockdown --keys /work/bundle.tar.age --identity /work/age.key \
   --port /dev/ttyACM0 --build-dir /work/lockdown-build \
   --confirm --serial 00:00:00:00:00:00 \
   --confirm-phrase "LOCKDOWN 00:00:00:00:00:00" \
-  --no-ccid-verify
-echo "PASS_LOCKDOWN_CONFIRM: eFuses burned, part0 wiped, lockdown firmware flashed"
+  > /work/lockdown-confirm.log 2>&1 &
+LOCKDOWN_PID=$!
+while kill -0 "$LOCKDOWN_PID" 2>/dev/null && ! grep -qs "Press the RST button" /work/lockdown-confirm.log; do
+  sleep 0.25
+done
+if ! grep -q "Press the RST button" /work/lockdown-confirm.log; then
+  cat /work/lockdown-confirm.log
+  exit 1
+fi
 
 touch /work/stop-reattach
 kill "$REATTACH_PID" 2>/dev/null || true
@@ -283,6 +290,9 @@ done
 attach_usbip
 wait_usb_id "2e8a:10ff"
 start_pcscd /work/pcscd-lockdown.log
+wait "$LOCKDOWN_PID" || { cat /work/lockdown-confirm.log; exit 1; }
+cat /work/lockdown-confirm.log
+echo "PASS_LOCKDOWN_CONFIRM: eFuses burned, part0 wiped, lockdown firmware flashed"
 
 LOCK_STATUS="$(pqcard --reader "$READER" status)"
 printf '%s\n' "$LOCK_STATUS"
@@ -291,7 +301,8 @@ printf '%s\n' "$LOCK_STATUS" | grep -q "hmac=BLOCK_KEY3:HMAC_UP(rd,wr,purpose)"
 printf '%s\n' "$LOCK_STATUS" | grep -q "fe1=BLOCK_KEY1:XTS_AES_256_KEY_1(rd,wr,purpose) fe2=BLOCK_KEY2:XTS_AES_256_KEY_2(rd,wr,purpose)"
 printf '%s\n' "$LOCK_STATUS" | grep -q "crypt_cnt=7(enabled)"
 printf '%s\n' "$LOCK_STATUS" | grep -q "secure_boot=enabled digests=0:present,1:revoked,2:revoked"
-printf '%s\n' "$LOCK_STATUS" | grep -q "secure_download=enabled jtag=hard+soft-disabled"
+printf '%s\n' "$LOCK_STATUS" | grep -q "secure_download=disabled jtag=hard+soft-disabled"
+printf '%s\n' "$LOCK_STATUS" | grep -qx "DIS_DOWNLOAD_MODE=1"
 echo "PASS_LOCKDOWN_STATUS: lockdown CCID security status verified"
 
 if pqcard --reader "$READER" list | grep -q "pre-lockdown"; then

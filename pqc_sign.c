@@ -47,6 +47,15 @@
 #define PQC_PREFIX_SIZE 32u
 #define PQC_MPRIME_SIZE (PQC_PREFIX_SIZE + PQC_LABEL_MAX + 1u + PQC_DIGEST_SIZE)
 
+// The host checks this descriptor in the app image before burning eFuses.
+static const struct {
+    char name[sizeof("PQCARD DIS_DOWNLOAD_MODE status")];
+    volatile uint8_t flags;
+} pqcard_download_status_desc __attribute__((section(".rodata_custom_desc"))) = {
+    .name = "PQCARD DIS_DOWNLOAD_MODE status",
+    .flags = 0x20u,
+};
+
 #define PQC_PRIVATE_VERSION_OFFSET 0u
 #define PQC_PRIVATE_MODE_OFFSET 1u
 #define PQC_PRIVATE_LEVEL_OFFSET 2u
@@ -849,7 +858,7 @@ int cmd_pqc_status(void) {
         }
     }
 
-    uint8_t sec_flags = 0u;
+    uint8_t sec_flags = pqcard_download_status_desc.flags;
     if (esp_efuse_read_field_bit(ESP_EFUSE_SECURE_BOOT_EN)) {
         sec_flags |= 0x01u;
     }
@@ -861,6 +870,9 @@ int cmd_pqc_status(void) {
     }
     if (esp_efuse_read_field_bit(ESP_EFUSE_SOFT_DIS_JTAG)) {
         sec_flags |= 0x08u;
+    }
+    if (esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE)) {
+        sec_flags |= 0x10u;
     }
 
     size_t size = 0u;

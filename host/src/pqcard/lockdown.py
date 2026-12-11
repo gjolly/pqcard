@@ -1,9 +1,9 @@
-"""Unified all-or-nothing eFuse provisioning and lockdown (``pqcard lockdown``).
+"""Unified eFuse provisioning and lockdown (``pqcard lockdown``).
 
 Inspects the target ESP32-S2 via ``espefuse``, validates the owner's per-device
 :class:`~pqcard.keys.KeyBundle`, prints an explicit plan (``--plan``), and—only
 after ``--confirm``, device serial verification, and a typed confirmation
-phrase—executes the full all-or-nothing lockdown in a single ROM download
+phrase—executes the full lockdown in a single ROM download
 session (supporting both virgin boards and already-Phase-1-locked boards):
 
 1. Signs (or verifies) ``bootloader.bin`` and ``pico_openpgp.bin`` with the
@@ -22,13 +22,13 @@ session (supporting both virgin boards and already-Phase-1-locked boards):
    ciphertext once Flash Encryption is active.
 5. Flashes the four signed + pre-encrypted artifacts with ``esptool write-flash``
    (keeping the board in ROM download mode via ``--after no-reset``).
-6. Burns all security activation eFuses in one atomic ``espefuse`` batch:
+6. Burns the security activation eFuses in a final ``espefuse`` batch:
    ``DIS_BOOT_REMAP=1``, ``DIS_LEGACY_SPI_BOOT=1``, ``DIS_DOWNLOAD_ICACHE=1``,
    ``DIS_DOWNLOAD_DCACHE=1``, ``DIS_DOWNLOAD_MANUAL_ENCRYPT=1``,
-   ``HARD_DIS_JTAG=1``, ``SOFT_DIS_JTAG=1``, ``ENABLE_SECURITY_DOWNLOAD=1``,
+   ``HARD_DIS_JTAG=1``, ``SOFT_DIS_JTAG=1``, ``DIS_DOWNLOAD_MODE=1``,
    ``SPI_BOOT_CRYPT_CNT=7`` (permanent Release Flash Encryption ON),
-   ``SECURE_BOOT_EN=1``, and ``write-protect-efuse RD_DIS`` (never burning
-   ``DIS_DOWNLOAD_MODE``).
+   ``SECURE_BOOT_EN=1``, and ``write-protect-efuse RD_DIS``. This permanently
+   disables ROM download on USB and UART0.
 7. Prompts for ``RST`` and verifies post-lockdown state over CCID
    (``pqcard status``).
 """
@@ -77,6 +77,9 @@ _REQUIRED_LOCKDOWN_SDKCONFIG = (
 _SBV2_SIG_SECTOR_SIZE = 4096
 _SBV2_SIG_MAGIC = 0xE7
 _SBV2_SIG_VERSION = 0x02
+# ESP32-S2 image header (24 bytes), segment header (8), and app descriptor (256).
+_CUSTOM_APP_DESC_OFFSET = 24 + 8 + 256
+_DOWNLOAD_STATUS_DESC = b"PQCARD DIS_DOWNLOAD_MODE status\0"
 
 _HEX_MAC_RE = re.compile(r"^[0-9a-f]{12}$")
 
@@ -128,6 +131,7 @@ class EfuseSummary:
     crypt_cnt: int
     secure_boot_enabled: bool
     security_download_enabled: bool
+    download_mode_writeable: bool
     hard_dis_jtag: bool
     soft_dis_jtag: bool
     blocks: dict[int, EfuseKeyBlockState]
@@ -234,6 +238,9 @@ def parse_espefuse_summary(data: dict[str, object]) -> EfuseSummary:
             data.get("ENABLE_SECURITY_DOWNLOAD", {}), "ENABLE_SECURITY_DOWNLOAD"
         ).get("value")
     )
+    download_mode = _as_entry_dict(
+        data.get("DIS_DOWNLOAD_MODE", {}), "DIS_DOWNLOAD_MODE"
+    )
     hard_jtag = bool(
         _as_entry_dict(data.get("HARD_DIS_JTAG", {}), "HARD_DIS_JTAG").get("value")
     )
@@ -280,6 +287,7 @@ def parse_espefuse_summary(data: dict[str, object]) -> EfuseSummary:
         crypt_cnt=crypt_cnt,
         secure_boot_enabled=sb_en,
         security_download_enabled=sdm_en,
+        download_mode_writeable=bool(download_mode.get("writeable")),
         hard_dis_jtag=hard_jtag,
         soft_dis_jtag=soft_jtag,
         blocks=blocks,
@@ -343,6 +351,17 @@ def resolve_flash_spec(*, build_dir: Path) -> FlashSpec:
                     f"refusing lockdown with non-lockdown firmware in {resolved_dir}: "
                     f"sdkconfig missing {req}"
                 )
+
+    app_path = next(
+        path for offset, path in pairs if int(offset, 16) == export.APP_OTA0_OFFSET
+    )
+    with app_path.open("rb") as app:
+        app.seek(_CUSTOM_APP_DESC_OFFSET)
+        if app.read(len(_DOWNLOAD_STATUS_DESC)) != _DOWNLOAD_STATUS_DESC:
+            raise ValueError(
+                "lockdown firmware must report DIS_DOWNLOAD_MODE over CCID; "
+                "use a current lockdown firmware build"
+            )
 
     return FlashSpec(
         flash_pairs=tuple(pairs),
@@ -515,6 +534,8 @@ def validate_lockdown_preconditions(
             "refusing lockdown: ENABLE_SECURITY_DOWNLOAD is already 1; "
             "espefuse cannot burn keys in secure download mode"
         )
+    if not summary.download_mode_writeable:
+        raise ValueError("refusing lockdown: DIS_DOWNLOAD_MODE must be writable")
 
     fe_key = bundle.flash_encryption_key.read_bytes()
     if len(fe_key) != keys.FE_KEY_SIZE:
@@ -569,9 +590,10 @@ def format_lockdown_plan(plan: LockdownPlan) -> str:
         f"CRYPT_CNT     : {plan.summary.crypt_cnt} -> 7 (Release XTS-AES-256 FE enabled)",
         f"SECURE_BOOT   : {'enabled' if plan.summary.secure_boot_enabled else 'disabled'} -> enabled (RSA-3072 v2)",
         "",
-        "Planned irreversible eFuse burns:",
+        "Provisioning sequence",
+        "  1. Sign and verify bootloader & app (RSA-3072), then pre-encrypt and verify all 4 images (XTS-AES-256)",
     ]
-    step = 1
+    step = 2
     if plan.burn_phase1_keys:
         lines.extend(
             [
@@ -596,10 +618,8 @@ def format_lockdown_plan(plan: LockdownPlan) -> str:
     )
     step += 2
 
-    lines.append("")
-    lines.append("Planned flash / activation / verification operations:")
     lines.append(
-        f"  {step}. Sign bootloader & app (RSA-3072), verify signatures, and pre-encrypt all 4 images (XTS-AES-256)"
+        f"  {step}. Verify the key blocks and digest revocations via espefuse summary"
     )
     step += 1
     lines.append(
@@ -610,21 +630,20 @@ def format_lockdown_plan(plan: LockdownPlan) -> str:
         f"{off}={path.name}" for off, path in plan.flash_spec.flash_pairs
     )
     lines.append(
-        f"  {step}. esptool write-flash ({offsets}) [signed + XTS-AES-256 pre-encrypted, --after no-reset]"
+        f"  {step}. Flash and verify the images with esptool write-flash ({offsets}) [--after no-reset]"
     )
     step += 1
     lines.extend(
         [
             (
-                f"  {step}. Atomic security activation batch: DIS_BOOT_REMAP=1, DIS_LEGACY_SPI_BOOT=1, "
+                f"  {step}. Final security activation batch: DIS_BOOT_REMAP=1, DIS_LEGACY_SPI_BOOT=1, "
                 "DIS_DOWNLOAD_ICACHE=1, DIS_DOWNLOAD_DCACHE=1, DIS_DOWNLOAD_MANUAL_ENCRYPT=1, "
-                "HARD_DIS_JTAG=1, SOFT_DIS_JTAG=1, ENABLE_SECURITY_DOWNLOAD=1, "
+                "HARD_DIS_JTAG=1, SOFT_DIS_JTAG=1, DIS_DOWNLOAD_MODE=1, "
                 "SPI_BOOT_CRYPT_CNT=7, SECURE_BOOT_EN=1, write-protect RD_DIS"
             ),
-            "  WARNING: SECURE_BOOT_EN=1 permanently disables ESP32-S2 ROM USB download!",
+            "  WARNING: DIS_DOWNLOAD_MODE=1 permanently disables USB and UART0 ROM flashing and recovery!",
             "           SPI_BOOT_CRYPT_CNT=7 permanently enables Release XTS-AES-256 Flash Encryption!",
-            "           On LOLIN S2 Mini (no exposed UART0), CCID `pqcard update` is the only remaining update path.",
-            "           DIS_DOWNLOAD_MODE is NOT burned (UART0 SDM recovery remains available if UART0 is wired).",
+            "           CCID `pqcard update` is the only remaining firmware update path.",
         ]
     )
     step += 1
@@ -651,6 +670,19 @@ def _run_subprocess(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
         raise ValueError(
             f"{cmd[0]} failed (exit {error.returncode}): {detail}"
         ) from error
+
+
+def _lost_rom_during_final_burn(error: ValueError) -> bool:
+    cause = error.__cause__
+    if not isinstance(cause, subprocess.CalledProcessError):
+        return False
+    stdout = cast("str | None", cause.stdout) or ""
+    stderr = cast("str | None", cause.stderr) or ""
+    return (
+        "DIS_DOWNLOAD_MODE -> 1" in stdout
+        and "Burn postponed eFuses from BLOCK0." in stdout
+        and "in reconnect_chip" in stderr
+    )
 
 
 def wait_for_serial_port(
@@ -729,7 +761,7 @@ def require_typed_confirmation(
         "WARNING: This will IRREVERSIBLY enable HMAC, Secure Boot v2 "
         "(SECURE_BOOT_EN=1), and Release XTS-AES-256 Flash Encryption "
         "(SPI_BOOT_CRYPT_CNT=7) on "
-        f"{device_mac}, wiping part0 and permanently disabling USB ROM download!\n"
+        f"{device_mac}, wiping part0 and permanently disabling USB and UART0 ROM flashing and recovery!\n"
         f"Type {expected!r} to continue: "
     )
     if typed.strip() != expected:
@@ -788,8 +820,8 @@ def verify_post_lockdown_ccid_status(status: bringup.StatusInfo) -> None:
             "unexpected Secure Boot digest state after lockdown: "
             f"present={sec.sb_digest_present}, revoked={sec.sb_digest_revoked}"
         )
-    if not sec.security_download_enabled:
-        raise ValueError("expected secure_download=enabled after lockdown")
+    if sec.download_mode_disabled is not True:
+        raise ValueError("expected DIS_DOWNLOAD_MODE=1 after lockdown")
     if not (sec.hard_dis_jtag and sec.soft_dis_jtag):
         raise ValueError(
             f"expected jtag=hard+soft-disabled after lockdown, got {sec.jtag_state}"
@@ -1012,52 +1044,58 @@ def execute_lockdown(
             runner(flash_cmd)
 
             _emit(
-                "Burning atomic security activation batch (DIS_BOOT_REMAP, "
+                "Burning final security activation batch (DIS_BOOT_REMAP, "
                 "DIS_LEGACY_SPI_BOOT, DIS_DOWNLOAD_ICACHE, DIS_DOWNLOAD_DCACHE, "
                 "DIS_DOWNLOAD_MANUAL_ENCRYPT, HARD_DIS_JTAG, SOFT_DIS_JTAG, "
-                "ENABLE_SECURITY_DOWNLOAD, SPI_BOOT_CRYPT_CNT=7, SECURE_BOOT_EN=1, "
+                "DIS_DOWNLOAD_MODE=1, SPI_BOOT_CRYPT_CNT=7, SECURE_BOOT_EN=1, "
                 "write-protect RD_DIS)..."
             )
-            runner(
-                [
-                    "espefuse",
-                    "--chip",
-                    "esp32s2",
-                    "--before",
-                    "no-reset",
-                    "--port",
-                    port,
-                    "--do-not-confirm",
-                    "burn-efuse",
-                    "DIS_BOOT_REMAP",
-                    "1",
-                    "DIS_LEGACY_SPI_BOOT",
-                    "1",
-                    "DIS_DOWNLOAD_ICACHE",
-                    "1",
-                    "DIS_DOWNLOAD_DCACHE",
-                    "1",
-                    "DIS_DOWNLOAD_MANUAL_ENCRYPT",
-                    "1",
-                    "HARD_DIS_JTAG",
-                    "1",
-                    "SOFT_DIS_JTAG",
-                    "1",
-                    "ENABLE_SECURITY_DOWNLOAD",
-                    "1",
-                    "SPI_BOOT_CRYPT_CNT",
-                    "7",
-                    "SECURE_BOOT_EN",
-                    "1",
-                    "write-protect-efuse",
-                    "RD_DIS",
-                ]
-            )
+            activation_cmd = [
+                "espefuse",
+                "--chip",
+                "esp32s2",
+                "--before",
+                "no-reset",
+                "--port",
+                port,
+                "--do-not-confirm",
+                "burn-efuse",
+                "DIS_BOOT_REMAP",
+                "1",
+                "DIS_LEGACY_SPI_BOOT",
+                "1",
+                "DIS_DOWNLOAD_ICACHE",
+                "1",
+                "DIS_DOWNLOAD_DCACHE",
+                "1",
+                "DIS_DOWNLOAD_MANUAL_ENCRYPT",
+                "1",
+                "HARD_DIS_JTAG",
+                "1",
+                "SOFT_DIS_JTAG",
+                "1",
+                "DIS_DOWNLOAD_MODE",
+                "1",
+                "SPI_BOOT_CRYPT_CNT",
+                "7",
+                "SECURE_BOOT_EN",
+                "1",
+                "write-protect-efuse",
+                "RD_DIS",
+            ]
+            try:
+                runner(activation_cmd)
+            except ValueError as error:
+                # The ROM can close before espefuse reads back its last write.
+                if not verify_ccid or not _lost_rom_during_final_burn(error):
+                    raise
+                _emit(
+                    "ROM disconnected during final eFuse readback. Verifying over CCID."
+                )
 
     ccid_status: bringup.StatusInfo | None = None
     if verify_ccid:
         _emit(
-            "Unified lockdown eFuse burn complete. "
             "Press the RST button (or unplug/replug USB) to exit ROM download "
             f"mode and boot the encrypted firmware (waiting up to "
             f"{reconnect_timeout:.0f}s for CCID)..."

@@ -374,6 +374,7 @@ class SecurityStatus:
     security_download_enabled: bool
     hard_dis_jtag: bool
     soft_dis_jtag: bool
+    download_mode_disabled: bool | None = None
 
     @property
     def flash_encryption_enabled(self) -> bool:
@@ -468,6 +469,7 @@ def parse_status(data: bytes) -> StatusInfo:
             security_download_enabled=bool(sec_flags & 0x02),
             hard_dis_jtag=bool(sec_flags & 0x04),
             soft_dis_jtag=bool(sec_flags & 0x08),
+            download_mode_disabled=bool(sec_flags & 0x10) if sec_flags & 0x20 else None,
         )
     return StatusInfo(
         version=data[0],
@@ -520,6 +522,8 @@ def format_status(status: StatusInfo) -> str:
         lines.append(f"secure_boot={sb_state} digests={','.join(digests)}")
         sdm_state = "enabled" if sec.security_download_enabled else "disabled"
         lines.append(f"secure_download={sdm_state} jtag={sec.jtag_state}")
+        if sec.download_mode_disabled is not None:
+            lines.append(f"DIS_DOWNLOAD_MODE={int(sec.download_mode_disabled)}")
     return "\n".join(lines)
 
 
@@ -1083,13 +1087,13 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument(
         "--encrypt",
         action="store_true",
-        help="also pre-encrypt all four artifacts with XTS-AES-256 flash_encryption_key.bin for UART0 recovery",
+        help="also pre-encrypt all four artifacts with XTS-AES-256 flash_encryption_key.bin for offline provisioning",
     )
     exp.add_argument("--force", action="store_true")
 
     lock = commands.add_parser(
         "lockdown",
-        help="plan or execute unified all-or-nothing lockdown (HMAC + Secure Boot v2 + Release Flash Encryption)",
+        help="plan or execute hardware lockdown (HMAC + Secure Boot v2 + Release Flash Encryption)",
     )
     lock.add_argument(
         "--keys",
@@ -1113,7 +1117,7 @@ def build_parser() -> argparse.ArgumentParser:
     lock_mode.add_argument(
         "--confirm",
         action="store_true",
-        help="irreversibly burn HMAC + Secure Boot v2 + Release Flash Encryption eFuses, wipe part0, and flash pre-encrypted firmware",
+        help="wipe part0, flash pre-encrypted firmware, and permanently enable lockdown and disable ROM flashing",
     )
     lock.add_argument(
         "--serial",
@@ -1339,15 +1343,14 @@ def command_lockdown(raw_args: object) -> int:
                 f"rd_dis={not blk.readable} wr_dis={not blk.writeable} "
                 f"purpose_wr_dis={not blk.purpose_writeable}"
             )
-        print(
-            f"  REVOKE={tuple(int(v) for v in ps.sb_key_revoke)} "
-            "(atomic activation batch subsequently burned SPI_BOOT_CRYPT_CNT=7, "
-            "SECURE_BOOT_EN=1, ENABLE_SECURITY_DOWNLOAD=1, HARD/SOFT_DIS_JTAG=1, "
-            "WR_DIS_RD_DIS=1)"
-        )
+        print(f"  REVOKE={tuple(int(v) for v in ps.sb_key_revoke)}")
     if result.ccid_status is not None:
         print("\nPost-reboot CCID status:")
         print(format_status(result.ccid_status))
+    else:
+        print(
+            "\nActivation command completed. Post-reboot CCID verification was skipped."
+        )
     return 0
 
 

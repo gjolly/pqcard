@@ -6,6 +6,8 @@ Most users do not need to build from source — flash a prebuilt release image i
 
 - [Supported build environments](#supported-build-environments)
 - [Build the firmware](#build-the-firmware)
+  - [Soft firmware](#soft-firmware)
+  - [Lockdown firmware](#lockdown-firmware)
   - [Build options](#build-options)
 - [Inspect eFuses, back up flash, and flash a local build](#inspect-efuses-back-up-flash-and-flash-a-local-build)
 - [Local checks, QEMU CI, and CodeQL](#local-checks-qemu-ci-and-codeql)
@@ -21,22 +23,42 @@ Most users do not need to build from source — flash a prebuilt release image i
 
 ## Build the firmware
 
-From the repository root:
+Run these commands from the repository root. Each firmware flavor gets its own build directory because ESP-IDF saves its configuration there.
+
+### Soft firmware
+
+Use the soft build for development or evaluation on an unprovisioned board. It uses software-backed key storage and leaves USB ROM flashing available.
 
 ```sh
-nix develop
-OPENPGP_HMAC_KEY_ID= bash firmware/build.sh
+nix develop --command env \
+  PQCARD_LOCKDOWN=0 OPENPGP_HMAC_KEY_ID= PQCARD_FORCE_STAGE=1 \
+  BUILD_DIR="$PWD/pico-openpgp/build-soft" \
+  bash firmware/build.sh
+```
+
+### Lockdown firmware
+
+Use the lockdown build for initial hardware provisioning or signed CCID updates on a provisioned card. It uses HMAC key block 3, Secure Boot v2, and release flash encryption. The build produces unsigned artifacts for signing with your per-device key bundle. See the onboarding steps for [initial provisioning](ONBOARDING.md#3-install-the-firmware-and-permanently-lock-down-the-device) and [signed CCID updates](ONBOARDING.md#5-updating-firmware-over-usb-ccid-ab-ota).
+
+```sh
+nix develop --command env \
+  PQCARD_LOCKDOWN=1 OPENPGP_HMAC_KEY_ID=3 PQCARD_FORCE_STAGE=1 \
+  BUILD_DIR="$PWD/pico-openpgp/build-lockdown" \
+  bash firmware/build.sh
 ```
 
 `firmware/build.sh` stages `pqc_sign.{c,h}` and `pqc_update.{c,h}` into `pico-openpgp/`, activates the project-local ESP-IDF 5.5 toolchain, compiles the A/B OTA firmware for `esp32s2`, and enforces the Secure Boot v2 size budgets (reserving 4 KB signature headroom on both bootloader and app).
 
-Build outputs are written to `pico-openpgp/build/` (or `$BUILD_DIR`):
+Both build directories contain the following files.
 
 - `bootloader/bootloader.bin`
 - `partition_table/partition-table.bin`
 - `ota_data_initial.bin`
 - `pico_openpgp.bin`
 - `flash_args`
+- `sdkconfig`
+
+For a signed OTA update, pass the matching flavor's `pico_openpgp.bin` to `pqcard update`. To embed a version in either local build, add `PQCARD_APP_VERSION=0.2.0` to the `env` arguments.
 
 ### Build options
 
@@ -67,17 +89,17 @@ esptool --chip esp32s2 --port /dev/ttyACM0 \
   --before no_reset --after no_reset read-flash 0 ALL ~/s2-mini-backup.bin
 ```
 
-To sign and flash your local build before lockdown with your per-device key bundle (recommended), use `pqcard export`:
+To sign and flash the soft build with your per-device key bundle, use `pqcard export`. Replace `<SERIAL>` with your board's MAC in the archive filename.
 
 ```sh
-pqcard export --keys pqcard-keys-<SERIAL>.tar.age --build-dir pico-openpgp/build --out out-signed
+pqcard export --keys 'pqcard-keys-<SERIAL>.tar.age' --build-dir pico-openpgp/build-soft --out out-signed
 (cd out-signed && esptool --chip esp32s2 --port /dev/ttyACM0 write-flash @flash_args)
 ```
 
 Or flash the unsigned local build directly during development:
 
 ```sh
-(cd pico-openpgp/build && esptool --chip esp32s2 --port /dev/ttyACM0 write-flash @flash_args)
+(cd pico-openpgp/build-soft && esptool --chip esp32s2 --port /dev/ttyACM0 write-flash @flash_args)
 ```
 
 Tap **RST** after flashing to boot into normal USB CCID mode. For subsequent development updates over CCID, use the local app image with the same firmware flavor as the installed image. See [Development and Evaluation](DEVELOPMENT.md#try-card-features-and-firmware-updates). For production provisioning, use a lockdown build and follow [ONBOARDING.md](ONBOARDING.md).
